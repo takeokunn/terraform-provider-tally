@@ -3,19 +3,27 @@ package tally
 import "encoding/json"
 
 type submissionMetadata struct {
-	ID          string `json:"id"`
-	FormID      string `json:"formId,omitempty"`
-	IsCompleted *bool  `json:"isCompleted,omitempty"`
-	SubmittedAt string `json:"submittedAt,omitempty"`
+	ID          string  `json:"id"`
+	FormID      string  `json:"formId,omitempty"`
+	IsCompleted *bool   `json:"isCompleted,omitempty"`
+	SubmittedAt string  `json:"submittedAt,omitempty"`
+	Locale      *string `json:"locale,omitempty"`
 }
 
 type eventMetadata struct {
 	ID             string `json:"id"`
+	WebhookID      string `json:"webhookId,omitempty"`
 	EventType      string `json:"eventType,omitempty"`
 	DeliveryStatus string `json:"deliveryStatus,omitempty"`
 	StatusCode     *int   `json:"statusCode,omitempty"`
 	CreatedAt      string `json:"createdAt,omitempty"`
 	UpdatedAt      string `json:"updatedAt,omitempty"`
+}
+
+type questionMetadata struct {
+	ID    string `json:"id"`
+	Type  string `json:"type,omitempty"`
+	Title string `json:"title,omitempty"`
 }
 
 type webhookMetadata struct {
@@ -38,6 +46,7 @@ func redactResponse(op Operation, data []byte) ([]byte, error) {
 	case GetSubmission:
 		var value struct {
 			Submission *submissionMetadata `json:"submission"`
+			Questions  []questionMetadata  `json:"questions,omitempty"`
 		}
 		if err := json.Unmarshal(data, &value); err != nil || value.Submission == nil || value.Submission.ID == "" {
 			return nil, &Error{Kind: Malformed}
@@ -50,6 +59,7 @@ func redactResponse(op Operation, data []byte) ([]byte, error) {
 			HasMore     json.RawMessage      `json:"hasMore"`
 			Totals      json.RawMessage      `json:"totalNumberOfSubmissionsPerFilter"`
 			Submissions []submissionMetadata `json:"submissions"`
+			Questions   []questionMetadata   `json:"questions,omitempty"`
 		}
 		if err := json.Unmarshal(data, &value); err != nil || value.Submissions == nil {
 			return nil, &Error{Kind: Malformed}
