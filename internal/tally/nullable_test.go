@@ -23,6 +23,10 @@ func TestNullableDropOff(t *testing.T) {
 	if err := client.Do(context.Background(), Request{Operation: GetMe}, &result); err == nil {
 		t.Fatal("unexpected null accepted")
 	}
+	old := struct{ Count int }{Count: 1}
+	if err := client.Do(context.Background(), Request{Operation: GetDropOff, IDs: map[string]string{"formId": "form"}, Query: url.Values{"period": {"7d"}}}, &old); err == nil {
+		t.Fatal("null accepted into a non-nullable output")
+	}
 }
 
 func TestListAfterIDRejected(t *testing.T) {

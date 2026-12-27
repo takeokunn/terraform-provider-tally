@@ -140,6 +140,13 @@ func (c *Client) Do(ctx context.Context, input Request, output any) error {
 	if err != nil || len(data) > 32<<20 || !json.Valid(data) || (input.Operation != GetDropOff && bytes.Equal(bytes.TrimSpace(data), []byte("null"))) {
 		return &Error{Kind: Malformed, Status: resp.StatusCode}
 	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) && output != nil {
+		switch output.(type) {
+		case *json.RawMessage, *any:
+		default:
+			return &Error{Kind: Malformed, Status: resp.StatusCode}
+		}
+	}
 	data, err = redactResponse(input.Operation, data)
 	if err != nil {
 		return &Error{Kind: Malformed, Status: resp.StatusCode}
