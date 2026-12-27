@@ -30,7 +30,7 @@ type webhookMetadata struct {
 	UpdatedAt          string   `json:"updatedAt,omitempty"`
 	HTTPHeaders        []struct {
 		Name string `json:"name"`
-	} `json:"httpHeaders,omitempty"`
+	} `json:"httpHeaders"`
 }
 
 func redactResponse(op Operation, data []byte) ([]byte, error) {

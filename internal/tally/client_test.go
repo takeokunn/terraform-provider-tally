@@ -15,6 +15,24 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestExpectedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status, expected int
+		fail             bool
+	}{{204, 204, false}, {200, 204, true}, {200, 0, false}, {201, 204, true}} {
+		client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = client.Do(context.Background(), Request{Operation: DeleteInvite, IDs: map[string]string{"organizationId": "org1", "inviteId": "invite1"}, ExpectedStatus: tc.expected}, nil)
+		if (err != nil) != tc.fail {
+			t.Fatalf("status %d expected %d: %v", tc.status, tc.expected, err)
+		}
+	}
+}
+
 func TestTransport(t *testing.T) {
 	const secret = "dummy-secret-value"
 	calls := 0
