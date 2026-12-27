@@ -40,10 +40,23 @@ type formResourceTestAPI struct {
 	deleteStatus    int
 	createdFolder   string
 	createdTemplate string
+	failMethod      string
+	failStatus      int
+	failures        int
+	alterCreate     bool
+	ignoreBlocks    bool
+	wrongUpdateID   bool
 }
 
 func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, error) {
 	a.calls = append(a.calls, req.Method+" "+req.URL.Path)
+	if req.Method == a.failMethod && a.failures > 0 {
+		a.failures--
+		if a.failStatus == 0 {
+			return nil, fmt.Errorf("injected transport failure")
+		}
+		return &http.Response{StatusCode: a.failStatus, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+	}
 	status := 200
 	var value any = map[string]any{}
 	if a.denied {
@@ -68,6 +81,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			a.exists = true
 			a.status = body.Status
 			a.blocks = body.Blocks
+			if a.alterCreate && len(a.blocks) > 1 {
+				a.blocks[0], a.blocks[1] = a.blocks[1], a.blocks[0]
+			}
 			a.settings = body.Settings
 			a.createdFolder, a.createdTemplate = body.Folder, body.Template
 			for _, raw := range a.blocks {
@@ -102,7 +118,7 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			if json.NewDecoder(req.Body).Decode(&body) != nil {
 				return nil, fmt.Errorf("invalid JSON")
 			}
-			if b, ok := body["blocks"]; ok {
+			if b, ok := body["blocks"]; ok && !a.ignoreBlocks {
 				if json.Unmarshal(b, &a.blocks) != nil {
 					return nil, fmt.Errorf("invalid blocks")
 				}
@@ -122,6 +138,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			}
 			if req.URL.Path == "/forms/form1" {
 				value = map[string]any{"id": "form1"}
+				if a.wrongUpdateID {
+					value = map[string]any{"id": "other"}
+				}
 			} else {
 				value = a.blocks[0]
 			}
@@ -232,6 +251,9 @@ func (p *formResourceTestProtocol) apply(blocks, status string) {
 	plan, err := p.server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, ProposedNewState: proposed, Config: config})
 	if err != nil || len(plan.Diagnostics) > 0 {
 		p.t.Fatalf("plan: %v %v", err, plan.Diagnostics)
+	}
+	if len(plan.RequiresReplace) != 0 {
+		p.t.Fatal("ordinary form change requires replacement")
 	}
 	applied, err := p.server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: plan.PlannedState, Config: config, PlannedPrivate: plan.PlannedPrivate})
 	if err != nil || len(applied.Diagnostics) > 0 {
@@ -878,6 +900,140 @@ func formResourceTestDriftBeforeMutation(t *testing.T) {
 	}
 }
 
+func formResourceTestNoRetry(t *testing.T) {
+	blocks := "[" + formResourceTestTitle + "," + formResourceTestText + "]"
+	for _, method := range []string{"POST", "PATCH", "DELETE"} {
+		for _, status := range []int{429, 500, 0} {
+			t.Run(fmt.Sprintf("%s_%d", method, status), func(t *testing.T) {
+				api := &formResourceTestAPI{}
+				p := formResourceTestNew(t, api)
+				if method != "POST" {
+					p.apply(blocks, "DRAFT")
+				}
+				plan := p.plan(blocks, "PUBLISHED", nil, nil)
+				if len(plan.Diagnostics) != 0 || len(plan.RequiresReplace) != 0 {
+					t.Fatal("operation did not plan")
+				}
+				config := p.values(blocks, "PUBLISHED", nil, nil)
+				planned := plan.PlannedState
+				if method == "DELETE" {
+					config, planned = p.null(), p.null()
+				}
+				api.failMethod, api.failStatus, api.failures = method, status, 1
+				before := len(api.calls)
+				result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: planned, Config: config})
+				if err != nil || len(result.Diagnostics) == 0 {
+					t.Fatal("write failure was not reported")
+				}
+				writes := 0
+				for _, call := range api.calls[before:] {
+					if strings.HasPrefix(call, method+" ") {
+						writes++
+					}
+				}
+				if writes != 1 {
+					t.Fatalf("write attempts = %d, want 1", writes)
+				}
+				if method != "POST" && (!p.hasID(result.NewState) || !api.exists) {
+					t.Fatal("known form was lost after a write failure")
+				}
+			})
+		}
+	}
+}
+
+func formResourceTestPreflightFailures(t *testing.T) {
+	blocks := "[" + formResourceTestTitle + "," + formResourceTestText + "]"
+	reordered := "[" + formResourceTestText + "," + formResourceTestTitle + "]"
+	for _, method := range []string{"PATCH", "DELETE"} {
+		for _, failure := range []string{"permission", "wrong-id", "malformed"} {
+			t.Run(method+"_"+failure, func(t *testing.T) {
+				api := &formResourceTestAPI{}
+				p := formResourceTestNew(t, api)
+				p.apply(blocks, "DRAFT")
+				plan := p.plan(reordered, "DRAFT", nil, nil)
+				if len(plan.Diagnostics) != 0 || len(plan.RequiresReplace) != 0 {
+					t.Fatal("update did not plan")
+				}
+				switch failure {
+				case "permission":
+					api.denied = true
+				case "wrong-id":
+					api.wrongReadID = true
+				case "malformed":
+					api.badRead = true
+				}
+				before := len(api.calls)
+				config, planned := p.values(reordered, "DRAFT", nil, nil), plan.PlannedState
+				if method == "DELETE" {
+					config, planned = p.null(), p.null()
+				}
+				result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: planned, Config: config})
+				if err != nil || len(result.Diagnostics) == 0 || !p.hasID(result.NewState) || len(api.calls) != before+1 || api.calls[before] != "GET /forms/form1" {
+					t.Fatal("failed preflight allowed a write or lost state")
+				}
+			})
+		}
+	}
+}
+
+func formResourceTestPostWriteVerification(t *testing.T) {
+	blocks := "[" + formResourceTestTitle + "," + formResourceTestText + "]"
+	reordered := "[" + formResourceTestText + "," + formResourceTestTitle + "]"
+	t.Run("create", func(t *testing.T) {
+		api := &formResourceTestAPI{alterCreate: true}
+		p := formResourceTestNew(t, api)
+		plan := p.plan(blocks, "DRAFT", nil, nil)
+		if len(plan.Diagnostics) != 0 {
+			t.Fatal("create did not plan")
+		}
+		before := len(api.calls)
+		result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: plan.PlannedState, Config: p.values(blocks, "DRAFT", nil, nil)})
+		if err != nil || len(result.Diagnostics) == 0 || !p.hasID(result.NewState) || !api.exists {
+			t.Fatal("altered created blocks were accepted or ID was lost")
+		}
+		if !reflect.DeepEqual(api.calls[before:], []string{"POST /forms", "GET /forms/form1"}) {
+			t.Fatal("create did not verify the written form")
+		}
+	})
+	t.Run("update-blocks", func(t *testing.T) {
+		api := &formResourceTestAPI{}
+		p := formResourceTestNew(t, api)
+		p.apply(blocks, "DRAFT")
+		plan := p.plan(reordered, "DRAFT", nil, nil)
+		if len(plan.Diagnostics) != 0 || len(plan.RequiresReplace) != 0 {
+			t.Fatal("update did not plan")
+		}
+		api.ignoreBlocks = true
+		before := len(api.calls)
+		result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: plan.PlannedState, Config: p.values(reordered, "DRAFT", nil, nil)})
+		if err != nil || len(result.Diagnostics) == 0 || !p.hasID(result.NewState) {
+			t.Fatal("ignored blocks update was accepted or ID was lost")
+		}
+		if !reflect.DeepEqual(api.calls[before:], []string{"GET /forms/form1", "PATCH /forms/form1/blocks", "GET /forms/form1"}) {
+			t.Fatal("blocks update did not reach the write and verification")
+		}
+	})
+	t.Run("update-wrong-id", func(t *testing.T) {
+		api := &formResourceTestAPI{}
+		p := formResourceTestNew(t, api)
+		p.apply(blocks, "DRAFT")
+		plan := p.plan(blocks, "PUBLISHED", nil, nil)
+		if len(plan.Diagnostics) != 0 || len(plan.RequiresReplace) != 0 {
+			t.Fatal("update did not plan")
+		}
+		api.wrongUpdateID = true
+		before := len(api.calls)
+		result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: plan.PlannedState, Config: p.values(blocks, "PUBLISHED", nil, nil)})
+		if err != nil || len(result.Diagnostics) == 0 || !p.hasID(result.NewState) {
+			t.Fatal("wrong update response ID was accepted or ID was lost")
+		}
+		if !reflect.DeepEqual(api.calls[before:], []string{"GET /forms/form1", "PATCH /forms/form1"}) {
+			t.Fatal("wrong update ID was not checked at the write")
+		}
+	})
+}
+
 func formResourceTestIllegalTransitions(t *testing.T) {
 	api := &formResourceTestAPI{}
 	p := formResourceTestNew(t, api)
@@ -1137,6 +1293,9 @@ func TestForm(t *testing.T) {
 	t.Run("settings", formResourceTestSettings)
 	t.Run("external_changes", formResourceTestExternalChanges)
 	t.Run("drift_before_mutation", formResourceTestDriftBeforeMutation)
+	t.Run("no_retry", formResourceTestNoRetry)
+	t.Run("preflight_failures", formResourceTestPreflightFailures)
+	t.Run("post_write_verification", formResourceTestPostWriteVerification)
 	t.Run("illegal_transitions", formResourceTestIllegalTransitions)
 	t.Run("references", formResourceTestReferences)
 	t.Run("default_rename_import", formResourceTestDefaultRenameImport)
