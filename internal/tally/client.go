@@ -137,7 +137,7 @@ func (c *Client) Do(ctx context.Context, input Request, output any) error {
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
-	if err != nil || len(data) > 32<<20 || !json.Valid(data) || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+	if err != nil || len(data) > 32<<20 || !json.Valid(data) || (input.Operation != GetDropOff && bytes.Equal(bytes.TrimSpace(data), []byte("null"))) {
 		return &Error{Kind: Malformed, Status: resp.StatusCode}
 	}
 	data, err = redactResponse(input.Operation, data)
