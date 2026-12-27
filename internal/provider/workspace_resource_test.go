@@ -435,6 +435,75 @@ func TestWorkspaceFolder(t *testing.T) {
 			t.Fatalf("missing source PATCH or destination read: %v", m.requests)
 		}
 	})
+	t.Run("move with forms requires permission", func(t *testing.T) {
+		ctx := context.Background()
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true, withChild: true, withForm: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		value := func(parent any, allow any) *tfprotov6.DynamicValue {
+			v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "w"), "name": tftypes.NewValue(tftypes.String, "initial"), "parent_id": tftypes.NewValue(tftypes.String, parent), "allow_children_move": tftypes.NewValue(tftypes.Bool, allow)})
+			d, err := tfprotov6.NewDynamicValue(typ, v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &d
+		}
+		state := value(nil, nil)
+		plan := value("p", nil)
+		denied, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: plan})
+		if err != nil || len(denied.Diagnostics) == 0 || m.patchBody != nil {
+			t.Fatalf("move without permission: %v %v", denied, err)
+		}
+		detail := denied.Diagnostics[0].Detail
+		if !strings.Contains(detail, "1 descendant folders") || !strings.Contains(detail, "1 forms") || !strings.Contains(detail, "cannot be verified") {
+			t.Fatalf("missing impact details: %s", detail)
+		}
+		m.withChild = false
+		m.patchBody = nil
+		denied, err = srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: plan})
+		if err != nil || len(denied.Diagnostics) == 0 || m.patchBody != nil || !strings.Contains(denied.Diagnostics[0].Detail, "0 descendant folders") || !strings.Contains(denied.Diagnostics[0].Detail, "1 forms") {
+			t.Fatalf("form-only move without permission: %v %v", denied, err)
+		}
+		m.badPage = true
+		m.patchBody = nil
+		incomplete, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: plan})
+		if err != nil || len(incomplete.Diagnostics) == 0 || m.patchBody != nil {
+			t.Fatalf("incomplete list accepted: %v %v", incomplete, err)
+		}
+		m.badPage = false
+		m.requests = nil
+		plan = value("p", true)
+		moved, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: plan})
+		if err != nil || len(moved.Diagnostics) != 0 {
+			t.Fatalf("permitted move: %v %v", moved, err)
+		}
+		id, _ := workspaceFolderFields(t, typ, moved.NewState)
+		if id != "f" || m.parent == nil || *m.parent != "p" {
+			t.Fatalf("move identity or parent changed: %s %v", id, m.parent)
+		}
+		foundPatch := false
+		for _, call := range m.requests {
+			if call == "PATCH /workspaces/w/folders/f" {
+				foundPatch = true
+			}
+			if strings.HasPrefix(call, "POST ") || strings.HasPrefix(call, "DELETE ") {
+				t.Fatalf("move recreated folder: %v", m.requests)
+			}
+		}
+		if !foundPatch {
+			t.Fatalf("missing PATCH: %v", m.requests)
+		}
+		m.requests = nil
+		null := workspaceFolderValue(t, typ, true, nil, nil)
+		deleted, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: moved.NewState, PlannedState: null, Config: null})
+		if err != nil || len(deleted.Diagnostics) == 0 || !m.exists {
+			t.Fatalf("deletion with form accepted: %v %v", deleted, err)
+		}
+		for _, call := range m.requests {
+			if strings.HasPrefix(call, "DELETE ") {
+				t.Fatalf("unsafe DELETE: %v", m.requests)
+			}
+		}
+	})
 	t.Run("retain identity after successful write", func(t *testing.T) {
 		ctx := context.Background()
 		m := &workspaceFolderTransport{folder: true, denyAfterWrite: true}

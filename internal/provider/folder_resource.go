@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -192,15 +193,28 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 	moving := src != dst || (f.ParentID == nil) != m.ParentID.IsNull() || (f.ParentID != nil && !m.ParentID.IsNull() && *f.ParentID != m.ParentID.ValueString())
-	if moving {
-		for _, child := range fs {
-			if child.ParentID != nil && *child.ParentID == id && (m.AllowChildrenMove.IsNull() || !m.AllowChildrenMove.ValueBool()) {
-				resp.Diagnostics.AddError("Folder contains children", "Set allow_children_move to true to move this folder and its descendants.")
-				return
+	if moving && (m.AllowChildrenMove.IsNull() || !m.AllowChildrenMove.ValueBool()) {
+		children := 0
+		visited := map[string]bool{id: true}
+		queue := []string{id}
+		for len(queue) > 0 {
+			parent := queue[0]
+			queue = queue[1:]
+			for _, child := range fs {
+				if child.ParentID != nil && *child.ParentID == parent && !visited[child.ID] {
+					visited[child.ID] = true
+					children++
+					queue = append(queue, child.ID)
+				}
 			}
 		}
-		if err = workspaceResourceNoForms(ctx, r.client, src); err != nil {
-			resp.Diagnostics.AddError("Folder move cannot be verified", workspaceResourceError(err))
+		forms, listErr := r.client.List(ctx, tally.Request{Operation: tally.ListForms, Query: url.Values{"workspaceIds": {src}}})
+		if listErr != nil {
+			resp.Diagnostics.AddError("Folder move cannot be verified", workspaceResourceError(listErr))
+			return
+		}
+		if children > 0 || len(forms) > 0 {
+			resp.Diagnostics.AddError("Folder move requires permission", fmt.Sprintf("The folder has %d descendant folders and the workspace has %d forms. Form membership in this folder cannot be verified. Set allow_children_move to true to permit the move.", children, len(forms)))
 			return
 		}
 	}
