@@ -20,6 +20,15 @@ var schemas struct {
 	err         error
 }
 
+// ValidateRequestBody checks a request body against the bundled API schema.
+func ValidateRequestBody(op Operation, body any) bool {
+	if _, ok := operations[op]; !ok || operations[op].excluded || body == nil {
+		return false
+	}
+	encoded, err := json.Marshal(body)
+	return err == nil && validBody(op, encoded)
+}
+
 func validBody(opName Operation, body []byte) bool {
 	schemas.Do(func() {
 		doc, err := openapi3.NewLoader().LoadFromData(openAPISpec)
