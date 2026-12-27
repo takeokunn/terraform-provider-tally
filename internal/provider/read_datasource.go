@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -94,7 +95,16 @@ func (d *datasourceReader) Metadata(_ context.Context, req datasource.MetadataRe
 	resp.TypeName = req.ProviderTypeName + "_" + d.spec.name
 }
 func (d *datasourceReader) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
-	attributes := map[string]schema.Attribute{"result_json": schema.StringAttribute{Computed: true}}
+	attributes := map[string]schema.Attribute{}
+	for name, field := range datasourceOutputFields(d.spec.op) {
+		attributes[name] = datasourceAttribute(field)
+	}
+	if d.spec.paginated {
+		attributes["result_page"] = schema.Int64Attribute{Computed: true}
+		attributes["page_size"] = schema.Int64Attribute{Computed: true}
+		attributes["total_count"] = schema.Int64Attribute{Computed: true}
+		attributes["has_more"] = schema.BoolAttribute{Computed: true}
+	}
 	for name := range d.spec.ids {
 		attributes[name] = schema.StringAttribute{Required: true}
 	}
@@ -184,13 +194,14 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	var result json.RawMessage
+	var result, metadata json.RawMessage
 	if d.spec.paginated && request.Query.Get("page") == "" {
-		items, err := d.client.List(ctx, request)
+		items, first, err := d.client.ListWithMetadata(ctx, request)
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to read", err.Error())
 			return
 		}
+		metadata = first
 		result, err = json.Marshal(items)
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to read", "Unable to encode response.")
@@ -202,6 +213,7 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 			return
 		}
 		if d.spec.paginated {
+			metadata = result
 			var wrapper map[string]json.RawMessage
 			if json.Unmarshal(result, &wrapper) != nil || len(wrapper[d.spec.key]) == 0 {
 				resp.Diagnostics.AddError("Invalid response", "The requested page has no item array.")
@@ -369,7 +381,70 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 			return
 		}
 	}
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("result_json"), types.StringValue(string(result)))...)
+	var decoded any
+	if json.Unmarshal(result, &decoded) != nil {
+		resp.Diagnostics.AddError("Invalid response", "Unable to decode response.")
+		return
+	}
+	object, _ := decoded.(map[string]any)
+	var meta map[string]any
+	if metadata != nil && json.Unmarshal(metadata, &meta) != nil {
+		resp.Diagnostics.AddError("Invalid response", "Unable to decode metadata.")
+		return
+	}
+	for name, field := range datasourceOutputFields(d.spec.op) {
+		var raw any
+		switch field.key {
+		case "$":
+			raw = decoded
+		case "@questions":
+			raw = meta["questions"]
+		case "@total.all", "@total.completed", "@total.partial":
+			totals, _ := meta["totalNumberOfSubmissionsPerFilter"].(map[string]any)
+			raw = totals[strings.TrimPrefix(field.key, "@total.")]
+		default:
+			raw = object[field.key]
+		}
+		value, err := datasourceValue(field, raw)
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid response", "Response contains an invalid field type.")
+			return
+		}
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(name), value)...)
+	}
+	if d.spec.paginated {
+		if request.Query.Get("page") == "" {
+			items, _ := decoded.([]any)
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("result_page"), types.Int64Null())...)
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("page_size"), types.Int64Null())...)
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("total_count"), types.Int64Value(int64(len(items))))...)
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("has_more"), types.BoolValue(false))...)
+		} else {
+			var total float64
+			switch d.spec.op {
+			case tally.ListForms, tally.ListWorkspaces:
+				total, _ = meta["total"].(float64)
+			case tally.ListWebhooks:
+				total, _ = meta["totalCount"].(float64)
+			case tally.ListWebhookEvents:
+				total, _ = meta["totalNumberOfEvents"].(float64)
+			case tally.ListSubmissions:
+				totals, _ := meta["totalNumberOfSubmissionsPerFilter"].(map[string]any)
+				filter := request.Query.Get("filter")
+				if filter == "" {
+					filter = "all"
+				}
+				total, _ = totals[filter].(float64)
+			}
+			page, _ := meta["page"].(float64)
+			limit, _ := meta["limit"].(float64)
+			more, _ := meta["hasMore"].(bool)
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("result_page"), types.Int64Value(int64(page)))...)
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("page_size"), types.Int64Value(int64(limit)))...)
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("total_count"), types.Int64Value(int64(total)))...)
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("has_more"), types.BoolValue(more))...)
+		}
+	}
 	for name, value := range values {
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(name), value)...)
 	}
