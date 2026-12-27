@@ -133,6 +133,9 @@ func (c *Client) Do(ctx context.Context, input Request, output any) error {
 		}
 		return &Error{Kind: kind, Status: resp.StatusCode}
 	}
+	if input.Operation == DeleteForm && resp.StatusCode != http.StatusNoContent {
+		return &Error{Kind: Malformed, Status: resp.StatusCode}
+	}
 	if output == nil && resp.StatusCode == http.StatusNoContent {
 		return nil
 	}

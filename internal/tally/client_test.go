@@ -15,6 +15,23 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestDeleteFormStatus(t *testing.T) {
+	for _, status := range []int{200, 201, 202, 204, 205} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.Do(context.Background(), Request{Operation: DeleteForm, IDs: map[string]string{"formId": "form1"}}, nil)
+			if (err == nil) != (status == http.StatusNoContent) {
+				t.Fatalf("status %d: %v", status, err)
+			}
+		})
+	}
+}
+
 func TestTransport(t *testing.T) {
 	const secret = "dummy-secret-value"
 	calls := 0
