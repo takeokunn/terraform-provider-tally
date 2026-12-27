@@ -1,0 +1,25 @@
+package tally
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestResponseRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		op    Operation
+		input string
+	}{
+		{GetSubmission, `{"questions":[{"title":"dummy-secret"}],"submission":{"id":"a","responses":[{"answer":"dummy-secret"}],"pdfUrl":"dummy-secret"}}`},
+		{ListSubmissions, `{"page":1,"limit":1,"hasMore":false,"totalNumberOfSubmissionsPerFilter":{"all":1},"questions":[{"title":"dummy-secret"}],"submissions":[{"id":"a","responses":[{"answer":"dummy-secret"}],"previewUrl":"dummy-secret"}]}`},
+		{ListWebhookEvents, `{"page":1,"limit":1,"hasMore":false,"totalNumberOfEvents":1,"events":[{"id":"a","response":"dummy-secret","payload":{"answer":"dummy-secret"}}]}`},
+		{ListWebhooks, `{"page":1,"limit":1,"hasMore":false,"totalCount":1,"webhooks":[{"id":"a","signingSecret":"dummy-secret","httpHeaders":[{"name":"header","value":"dummy-secret"}]}]}`},
+		{CreateWebhook, `{"id":"a","signingSecret":"dummy-secret","httpHeaders":[{"name":"header","value":"dummy-secret"}]}`},
+		{GetForm, `{"id":"a","settings":{"password":"dummy-secret","theme":"blue"}}`},
+	} {
+		out, err := redactResponse(tc.op, []byte(tc.input))
+		if err != nil || strings.Contains(string(out), "dummy-secret") || !strings.Contains(string(out), `"id":"a"`) {
+			t.Fatalf("%s: output=%s error=%v", tc.op, out, err)
+		}
+	}
+}
