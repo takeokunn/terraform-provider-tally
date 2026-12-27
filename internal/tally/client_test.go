@@ -2,25 +2,76 @@ package tally
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
+
+const dummyKey = "dummy-secret-value"
 
 type roundTrip func(*http.Request) (*http.Response, error)
 
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+type redirectRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f redirectRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme != "https" || r.URL.Host != "api.tally.so" || r.Header.Get("Authorization") != "Bearer "+dummyKey {
+		return nil, fmt.Errorf("unexpected request destination or authentication")
+	}
+	return f(r)
+}
 
 func TestTransport(t *testing.T) {
-	const secret = "dummy-secret-value"
+	const secret = dummyKey
+	for _, http2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("TLS server HTTP2=%t", http2), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.TLS == nil || r.Host != "api.tally.so" || r.ProtoMajor != 1 || r.Header.Get("Authorization") != "Bearer "+secret {
+					t.Errorf("unexpected protocol or authorization: %s", r.Proto)
+				}
+				_, _ = io.WriteString(w, `{"id":"test"}`)
+			}))
+			server.EnableHTTP2 = http2
+			server.StartTLS()
+			defer server.Close()
+			client, err := New(secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := client.http.Transport.(*http.Transport)
+			if transport.TLSClientConfig == nil {
+				transport.TLSClientConfig = &tls.Config{}
+			}
+			transport.TLSClientConfig.RootCAs = server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+			host, _, err := net.SplitHostPort(server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport.TLSClientConfig.ServerName = host
+			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+			}
+			var result struct {
+				ID string `json:"id"`
+			}
+			if err := client.Do(context.Background(), Request{Operation: GetMe}, &result); err != nil || result.ID != "test" {
+				t.Fatalf("request failed: id=%q error=%v", result.ID, err)
+			}
+		})
+	}
 	calls := 0
-	transport := roundTrip(func(r *http.Request) (*http.Response, error) {
+	transport := redirectRoundTrip(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if r.URL.Host != "api.tally.so" || r.Header.Get("Authorization") != "Bearer "+secret {
+		if r.URL.Scheme != "https" || r.URL.Host != "api.tally.so" || r.Header.Get("Authorization") != "Bearer "+secret {
 			t.Fatal("incorrect destination or authentication")
 		}
 		return &http.Response{StatusCode: 302, Header: http.Header{"Location": []string{"https://other.invalid/"}}, Body: io.NopCloser(strings.NewReader(secret)), Request: r}, nil
@@ -72,6 +123,61 @@ func TestTransport(t *testing.T) {
 			t.Fatalf("calls=%d error=%v", calls, err)
 		}
 	})
+	t.Run("POST errors are not retried", func(t *testing.T) {
+		for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError} {
+			t.Run(fmt.Sprint(status), func(t *testing.T) {
+				calls := 0
+				client, err := NewWithTransport(secret, roundTrip(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if r.Method != http.MethodPost {
+						t.Errorf("method = %s", r.Method)
+					}
+					return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = client.Do(context.Background(), Request{Operation: CreateWorkspace, Body: map[string]any{"name": "example"}}, nil)
+				classified, ok := err.(*Error)
+				expected := Server
+				if status == http.StatusTooManyRequests {
+					expected = RateLimited
+				}
+				if !ok || classified.Kind != expected || calls != 1 {
+					t.Fatalf("calls=%d error=%v", calls, err)
+				}
+			})
+		}
+	})
+	t.Run("request and operation deadlines", func(t *testing.T) {
+		ctx, cancel := OperationContext(context.Background())
+		defer cancel()
+		deadline, ok := ctx.Deadline()
+		remaining := time.Until(deadline)
+		if !ok || remaining < 119*time.Second || remaining > 120*time.Second {
+			t.Fatalf("operation deadline remaining = %v, present = %v", remaining, ok)
+		}
+		calls := 0
+		client, err := NewWithTransport(secret, roundTrip(func(r *http.Request) (*http.Response, error) {
+			calls++
+			deadline, ok := r.Context().Deadline()
+			remaining := time.Until(deadline)
+			if !ok || remaining <= 20*time.Second || remaining > 30*time.Second {
+				t.Errorf("request deadline remaining = %v, present = %v", remaining, ok)
+			}
+			return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if client.http.Timeout != 30*time.Second {
+			t.Fatalf("HTTP client timeout = %v", client.http.Timeout)
+		}
+		client.http.Timeout = 0
+		if err := client.Do(context.Background(), Request{Operation: GetMe}, nil); err != nil || calls != 1 {
+			t.Fatalf("calls=%d error=%v", calls, err)
+		}
+	})
 	t.Run("error kinds", func(t *testing.T) {
 		for _, tc := range []struct {
 			status int
@@ -105,6 +211,30 @@ func TestTransport(t *testing.T) {
 		}
 	})
 	t.Run("pagination", func(t *testing.T) {
+		t.Run("second page error discards partial results", func(t *testing.T) {
+			calls := 0
+			client, err := NewWithTransport(secret, roundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Query().Get("page") != fmt.Sprint(calls) {
+					t.Errorf("unexpected page")
+				}
+				status := http.StatusOK
+				body := `{"items":[{"id":"a"}],"page":1,"limit":1,"total":2,"hasMore":true}`
+				if calls == 2 {
+					status = http.StatusInternalServerError
+					body = ""
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			items, err := client.List(context.Background(), Request{Operation: ListForms})
+			classified, ok := err.(*Error)
+			if !ok || classified.Kind != Server || calls != 2 || items != nil {
+				t.Fatalf("calls=%d items=%v error=%v", calls, items, err)
+			}
+		})
 		for _, test := range []struct {
 			name, second string
 			wantError    bool
