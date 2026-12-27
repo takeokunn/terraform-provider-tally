@@ -107,6 +107,11 @@ func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bo
 	if (m.SecretClear.ValueBool() && !m.Secret.IsNull()) || (m.HeadersClear.ValueBool() && !m.Headers.IsNull()) {
 		return nil, fmt.Errorf("A value and its clear flag cannot be supplied together.")
 	}
+	if !m.Headers.IsNull() {
+		if _, err := webhookResourceHeaderValues(ctx, m.Headers); err != nil {
+			return nil, err
+		}
+	}
 	body := map[string]any{"url": m.URL.ValueString(), "eventTypes": events}
 	if create {
 		body["formId"] = m.FormID.ValueString()
@@ -119,14 +124,34 @@ func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bo
 	return body, nil
 }
 
+func webhookResourceHeaderValues(ctx context.Context, input types.Map) (map[string]string, error) {
+	var values map[string]string
+	if d := input.ElementsAs(ctx, &values, false); d.HasError() {
+		return nil, fmt.Errorf("Header values must be known strings.")
+	}
+	if len(values) == 0 {
+		return nil, fmt.Errorf("Use the explicit clear flag to remove headers.")
+	}
+	seen := map[string]bool{}
+	for name, value := range values {
+		if !webhookResourceHeaderPattern.MatchString(name) || seen[strings.ToLower(name)] || value == "********" {
+			return nil, fmt.Errorf("Invalid header name or value.")
+		}
+		for _, ch := range value {
+			if (ch < 0x20 && ch != '\t') || ch == 0x7f {
+				return nil, fmt.Errorf("Invalid header name or value.")
+			}
+		}
+		seen[strings.ToLower(name)] = true
+	}
+	return values, nil
+}
+
 func webhookResourceSecrets(ctx context.Context, body map[string]any, m webhookResourceModel, prior *webhookResourceModel, remote *webhookResourceRemote) error {
 	secretChanged := prior == nil || !m.SecretVersion.Equal(prior.SecretVersion)
 	if secretChanged {
 		if prior != nil && m.SecretVersion.IsNull() {
 			return fmt.Errorf("A signing secret change requires a version.")
-		}
-		if m.SecretClear.ValueBool() && !m.Secret.IsNull() {
-			return fmt.Errorf("Specify either a signing secret or an explicit clear.")
 		}
 		if m.Secret.IsNull() {
 			if prior != nil {
@@ -148,9 +173,6 @@ func webhookResourceSecrets(ctx context.Context, body map[string]any, m webhookR
 		if prior != nil && m.HeadersVersion.IsNull() {
 			return fmt.Errorf("A header change requires a version.")
 		}
-		if m.HeadersClear.ValueBool() && !m.Headers.IsNull() {
-			return fmt.Errorf("Specify either header values or an explicit clear.")
-		}
 		if m.Headers.IsNull() {
 			if prior != nil {
 				if !m.HeadersClear.ValueBool() {
@@ -162,20 +184,12 @@ func webhookResourceSecrets(ctx context.Context, body map[string]any, m webhookR
 			}
 			return nil
 		}
-		var values map[string]string
-		if d := m.Headers.ElementsAs(ctx, &values, false); d.HasError() {
-			return fmt.Errorf("Header values must be known strings.")
-		}
-		if len(values) == 0 {
-			return fmt.Errorf("Use the explicit clear flag to remove headers.")
+		values, err := webhookResourceHeaderValues(ctx, m.Headers)
+		if err != nil {
+			return err
 		}
 		headers := make([]map[string]string, 0, len(values))
-		seen := map[string]bool{}
 		for name, value := range values {
-			if !webhookResourceHeaderPattern.MatchString(name) || seen[strings.ToLower(name)] || strings.ContainsAny(value, "\r\n") || value == "********" {
-				return fmt.Errorf("Invalid header name or value.")
-			}
-			seen[strings.ToLower(name)] = true
 			headers = append(headers, map[string]string{"name": name, "value": value})
 		}
 		body["httpHeaders"] = headers
