@@ -60,7 +60,7 @@ func (*webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		"url":                     schema.StringAttribute{Required: true, Description: "HTTPS endpoint without credentials. This value is stored in state; do not include secrets."},
 		"event_types":             schema.SetAttribute{Required: true, ElementType: types.StringType, Description: "The event set must contain FORM_RESPONSE."},
 		"enabled":                 schema.BoolAttribute{Required: true, Description: "New webhooks must be enabled. Existing webhooks can be disabled."},
-		"external_subscriber":     schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: append(replace, stringplanmodifier.UseStateForUnknown()), Description: "External subscriber identifier. Changing it replaces the webhook."},
+		"external_subscriber":     schema.StringAttribute{Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}, Description: "External subscriber identifier. Changing it replaces the webhook."},
 		"signing_secret_wo":       schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true, Description: "Signing secret. This value is not stored in state; change its version to update it."},
 		"signing_secret_clear_wo": schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Set to true with a changed signing secret version to clear the secret."},
 		"signing_secret_version":  schema.Int64Attribute{Optional: true, Description: "Set an integer when supplying a secret. Change it to update or clear the secret; provide either a new secret or the clear flag."},
@@ -95,7 +95,7 @@ func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bo
 	if create && !m.Enabled.ValueBool() {
 		return nil, fmt.Errorf("A new webhook must be enabled.")
 	}
-	if m.Secret.IsUnknown() || m.SecretClear.IsUnknown() || m.SecretVersion.IsUnknown() || m.Headers.IsUnknown() || m.HeadersClear.IsUnknown() || m.HeadersVersion.IsUnknown() {
+	if m.Subscriber.IsUnknown() || m.Secret.IsUnknown() || m.SecretClear.IsUnknown() || m.SecretVersion.IsUnknown() || m.Headers.IsUnknown() || m.HeadersClear.IsUnknown() || m.HeadersVersion.IsUnknown() {
 		return nil, fmt.Errorf("Inputs must be known before sending.")
 	}
 	if (!m.Secret.IsNull() && m.SecretVersion.IsNull()) || (!m.Headers.IsNull() && m.HeadersVersion.IsNull()) {
@@ -115,7 +115,7 @@ func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bo
 	body := map[string]any{"url": m.URL.ValueString(), "eventTypes": events}
 	if create {
 		body["formId"] = m.FormID.ValueString()
-		if !m.Subscriber.IsNull() && !m.Subscriber.IsUnknown() {
+		if !m.Subscriber.IsNull() {
 			body["externalSubscriber"] = m.Subscriber.ValueString()
 		}
 	} else {
@@ -276,7 +276,7 @@ func webhookResourceMatches(m webhookResourceModel, item *webhookResourceRemote)
 		return false
 	}
 	if item.Subscriber == nil {
-		return m.Subscriber.IsNull() || m.Subscriber.IsUnknown()
+		return m.Subscriber.IsNull()
 	}
 	return !m.Subscriber.IsNull() && !m.Subscriber.IsUnknown() && *item.Subscriber == m.Subscriber.ValueString()
 }
@@ -322,15 +322,8 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	m.SecretClear = types.BoolNull()
 	m.Headers = types.MapNull(types.StringType)
 	m.HeadersClear = types.BoolNull()
-	subscriberComputed := m.Subscriber.IsUnknown()
-	if subscriberComputed {
-		m.Subscriber = types.StringNull()
-	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	item, err := r.lookup(ctx, m)
-	if err == nil && subscriberComputed && item.Subscriber != nil {
-		m.Subscriber = types.StringValue(*item.Subscriber)
-	}
 	if err != nil || !webhookResourceMatches(m, item) {
 		resp.Diagnostics.AddError("Unable to verify webhook creation", "The webhook ID is retained. Check its configuration before applying again.")
 		return
