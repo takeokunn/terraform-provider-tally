@@ -25,13 +25,16 @@ func TestResponseRedaction(t *testing.T) {
 }
 
 func TestWebhookHeaderPresence(t *testing.T) {
-	for _, tc := range []struct{ input, want string }{
-		{`{"webhooks":[{"id":"a"}]}`, `"httpHeaders":null`},
-		{`{"webhooks":[{"id":"a","httpHeaders":null}]}`, `"httpHeaders":null`},
-		{`{"webhooks":[{"id":"a","httpHeaders":[]}]}`, `"httpHeaders":[]`},
+	for _, tc := range []struct {
+		input, want string
+		absent      bool
+	}{
+		{`{"webhooks":[{"id":"a"}]}`, `"httpHeaders"`, true},
+		{`{"webhooks":[{"id":"a","httpHeaders":null}]}`, `"httpHeaders":null`, false},
+		{`{"webhooks":[{"id":"a","httpHeaders":[]}]}`, `"httpHeaders":[]`, false},
 	} {
 		out, err := redactResponse(ListWebhooks, []byte(tc.input))
-		if err != nil || !strings.Contains(string(out), tc.want) {
+		if err != nil || strings.Contains(string(out), tc.want) == tc.absent {
 			t.Fatalf("header presence was not retained: %s %v", out, err)
 		}
 	}

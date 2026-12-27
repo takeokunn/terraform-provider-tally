@@ -31,6 +31,36 @@ type webhookMetadata struct {
 	HTTPHeaders        []struct {
 		Name string `json:"name"`
 	} `json:"httpHeaders"`
+	headersPresent bool
+}
+
+func (w *webhookMetadata) UnmarshalJSON(data []byte) error {
+	type metadata webhookMetadata
+	var value metadata
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*w = webhookMetadata(value)
+	_, w.headersPresent = fields["httpHeaders"]
+	return nil
+}
+
+func (w webhookMetadata) MarshalJSON() ([]byte, error) {
+	type metadata webhookMetadata
+	data, err := json.Marshal(metadata(w))
+	if err != nil || w.headersPresent {
+		return data, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "httpHeaders")
+	return json.Marshal(fields)
 }
 
 func redactResponse(op Operation, data []byte) ([]byte, error) {
