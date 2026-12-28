@@ -25,6 +25,8 @@ If a new form cannot be verified after creation, the provider refuses to delete 
 
 Do not use `create_before_destroy` and `-refresh=false` together. With both, an unverified form's replacement is created first: Terraform does not give the provider the previous state before it creates the replacement, so a second form is created and the provider then refuses to delete the unverified one.
 
+If the result of a creation is unknown, list your forms with the `tally_forms` data source before you apply again, and look for the form by `name` in its `forms` output. If the form exists, import it with its form ID, the `id` in that output: `terraform import tally_form.example <form_id>`.
+
 ## Attributes
 
 | Name | Type | Mode |

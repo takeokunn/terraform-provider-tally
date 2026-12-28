@@ -39,7 +39,7 @@ New webhooks must be enabled. The URL is stored in state and must not contain cr
 
 Do not use `create_before_destroy` and `-refresh=false` together. With both, an unverified webhook's replacement is created first: Terraform does not give the provider the previous state before it creates the replacement, so a second webhook is created and the provider then refuses to delete the unverified one.
 
-If the webhook has an external subscriber and a response omits `externalSubscriber`, the provider reports an error instead of planning a replacement.
+If the webhook has an external subscriber and a response omits `externalSubscriber`, the provider reports an error instead of planning a replacement. If a response returns `externalSubscriber` as null for a webhook with `external_subscriber` configured, the provider treats it as an external change and plans a replacement. Applying that plan deletes the webhook and creates it again. If the plan shows a replacement you did not intend, do not apply it; check the webhook's subscriber in Tally.
 
 ## Import
 
