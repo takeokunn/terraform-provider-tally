@@ -610,6 +610,57 @@ def resource_failures(tf, work, name, mode, binary):
             kept = first.returncode == 1 and state[0] is None and state[1] is not None and unverified and refused(second) and len(api.requests) == sent and writes(start) == ["POST /organizations/org1/invites"] and marked()
             report("create, " + label, kept, start, summary(first), f"state={state}", f"unverified={unverified}", f"next apply {summary(second)}", f"state={managed()}")
 
+        def replaced_unrefreshed(label, fault):
+            # A documented limitation: without a refresh, the replacement is created
+            # before the provider refuses to delete the unverified object.
+            start = reset()
+            write_config(directory, config(before).removesuffix("}\n") + "  lifecycle {\n    create_before_destroy = true\n  }\n}\n")
+            api.fault = after("POST", fault)
+            first = apply()
+            api.fault = None
+            state = managed()
+            unverified = marked()
+            second = tf_run(tf, directory, env, "apply", "-refresh=false", "-input=false", "-auto-approve", allowed=(0, 1))
+            methods = [line.split()[0] for line in writes(start)]
+            objects = len(json.loads((directory / "terraform.tfstate").read_text())["resources"][0]["instances"])
+            kept = first.returncode == 1 and unverified and methods == ["POST", "POST"] and second.returncode == 1 and b"is not deleted" in b" ".join(second.stderr.split()) and objects == 2
+            report("create, " + label, kept, start, summary(first), f"state={state}", f"next apply {summary(second)}", f"state={managed()}")
+
+        def replaced_unlisted(label):
+            # While the invitation stays unlisted, the preflight cannot stop the replacement.
+            start = reset()
+            write_config(directory, config(before).removesuffix("}\n") + "  lifecycle {\n    create_before_destroy = true\n  }\n}\n")
+            api.fault = after("POST", hide_invite)
+            first = apply()
+            state = managed()
+            unverified = marked()
+            second = tf_run(tf, directory, env, "apply", "-refresh=false", "-input=false", "-auto-approve", allowed=(0, 1))
+            api.fault = None
+            methods = [line.split()[0] for line in writes(start)]
+            kept = first.returncode == 1 and state[0] is None and unverified and methods == ["POST", "POST"] and second.returncode == 1
+            report("create, " + label, kept, start, summary(first), f"state={state}", f"next apply {summary(second)}", f"state={managed()}")
+
+        def lost_unlisted(label):
+            # The first response is lost and the invitation stays absent from both lists.
+            start = reset()
+            lost = False
+
+            def fault(method, path, status, body):
+                nonlocal lost
+                if method == "POST" and not lost:
+                    lost = True
+                    return None
+                return hide_invite(method, path, status, body)
+
+            api.fault = after("POST", fault)
+            first = apply()
+            state = managed()
+            once = len(writes(start)) == 1
+            second = apply()
+            api.fault = None
+            kept = first.returncode == 1 and state[0] is None and once and len(writes(start)) == 2 and second.returncode == 1 and marked()
+            report("create, " + label, kept, start, summary(first), f"state={state}", f"next apply {summary(second)}", f"state={managed()}", f"unverified={marked()}")
+
         denied = omit("/workspaces", lambda body: [body], "name", mode, "POST") if name == "workspace" else deny("/workspaces") if name == "invite" else deny()
         if mode == "null":
             creation("verification failed", denied, True)
@@ -637,19 +688,37 @@ def resource_failures(tf, work, name, mode, binary):
                 # A null subscriber is a valid value, so a refresh reports it as an external change.
                 if (field, mode) != ("externalSubscriber", "null"):
                     refresh(label, fault)
+        if mode == "null":
+            if name != "invite":
+                replaced_unrefreshed("verification failed, create_before_destroy, refresh=false", denied)
+            else:
+                lost_unlisted("response lost, absent from both lists")
+                replaced_unlisted("absent from both lists, create_before_destroy, refresh=false")
         if name == "form":
             start = reset()
             write_config(directory, form_config(password=True))
             api.fault = after("POST", omit("/forms/form1", lambda body: [body["settings"]], "password", mode))
             first = apply()
-            report(f"create, password {mode}", first.returncode == 1 and managed()[0] is not None and marked(), start, summary(first), f"state={managed()}")
+            api.fault = None
+            state = managed()
+            unverified = marked()
+            sent = len(api.requests)
+            second = apply()
+            kept = first.returncode == 1 and state[0] is not None and unverified and refused(second) and len(api.requests) == sent and writes(start) == ["POST /forms"]
+            report(f"create, password {mode}", kept, start, summary(first), f"state={state}", f"next apply {summary(second)}", f"state={managed()}")
             start = reset()
             write_config(directory, form_config())
             require(apply().returncode == 0, "form was not created")
             write_config(directory, form_config(password=True))
             api.fault = after("PATCH", omit("/forms/form1", lambda body: [body["settings"]], "password", mode))
             first = apply()
-            report(f"update, password {mode}", first.returncode == 1 and managed()[0] is not None, start, summary(first), f"state={managed()}")
+            api.fault = None
+            state = managed()
+            sent = len(writes(start))
+            second = apply()
+            methods = [line.split()[0] for line in writes(start)]
+            kept = first.returncode == 1 and state[0] is not None and methods.count("POST") == 1 and "DELETE" not in methods and managed()[0] == state[0]
+            report(f"update, password {mode}", kept, start, summary(first), f"state={state}", f"next apply {planned(second)} {summary(second)}", f"next apply writes={writes(start)[sent:]}", f"state={managed()}")
         reset()
     finally:
         api.stop()

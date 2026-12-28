@@ -37,6 +37,8 @@ New webhooks must be enabled. The URL is stored in state and must not contain cr
 
 `creation_unverified` is true when a creation could not be verified. While it is true, the provider rejects reads, updates, and deletes without sending a request. See [recovery](../index.md#recovering-from-a-failed-operation).
 
+Do not use `create_before_destroy` and `-refresh=false` together. With both, an unverified webhook's replacement is created first: Terraform does not give the provider the previous state before it creates the replacement, so a second webhook is created and the provider then refuses to delete the unverified one.
+
 If the webhook has an external subscriber and a response omits `externalSubscriber`, the provider reports an error instead of planning a replacement.
 
 ## Import

@@ -23,6 +23,8 @@ The title in `blocks_json` supplies the name. A name changed outside Terraform a
 
 If a new form cannot be verified after creation, the provider refuses to delete it, so `terraform apply` does not replace it. Check the ID in state against Tally, run `terraform state rm tally_form.example`, and import the form if it exists.
 
+Do not use `create_before_destroy` and `-refresh=false` together. With both, an unverified form's replacement is created first: Terraform does not give the provider the previous state before it creates the replacement, so a second form is created and the provider then refuses to delete the unverified one.
+
 ## Attributes
 
 | Name | Type | Mode |
