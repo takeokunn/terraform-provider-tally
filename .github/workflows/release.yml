@@ -4,7 +4,19 @@ on:
     tags: ['v*']
 permissions: {}
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - run: go vet ./...
   release:
+    needs: test
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -16,8 +28,7 @@ jobs:
       - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
         with:
           go-version-file: go.mod
-      - run: go test ./...
-      - run: go vet ./...
+          cache: false
       - run: go install github.com/goreleaser/goreleaser/v2@v2.12.7
       - name: Refuse an existing release
         env:
