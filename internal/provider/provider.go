@@ -19,7 +19,22 @@ type Tally struct {
 }
 
 func New(version string) func() provider.Provider {
-	return func() provider.Provider { return &Tally{Version: version} }
+	return func() provider.Provider {
+		return &Tally{
+			Version: version,
+			ResourceFactories: []func() resource.Resource{
+				NewWorkspaceResource, NewFolderResource, NewFormResource, NewWebhookResource, NewInviteResource,
+			},
+			DataSourceFactories: []func() datasource.DataSource{
+				NewMeDataSource, NewOrganizationUsersDataSource, NewInvitesDataSource,
+				NewWorkspacesDataSource, NewWorkspaceDataSource, NewFoldersDataSource,
+				NewFormsDataSource, NewFormDataSource, NewFormBlocksDataSource, NewFormQuestionsDataSource,
+				NewSubmissionsDataSource, NewSubmissionDataSource,
+				NewAnalyticsMetricsDataSource, NewAnalyticsVisitsDataSource, NewAnalyticsSubmissionsDataSource,
+				NewAnalyticsDimensionsDataSource, NewAnalyticsDropOffDataSource, NewWebhooksDataSource, NewWebhookEventsDataSource,
+			},
+		}
+	}
 }
 
 func (p *Tally) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
