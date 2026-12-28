@@ -108,6 +108,23 @@ func TestSpecFormActionTargets(t *testing.T) {
 	}
 }
 
+func TestSpecFormLogicUpdateReference(t *testing.T) {
+	const action = `"type":"SHOW_BLOCKS","payload":{"showBlocks":["22222222-2222-4222-8222-222222222222"]}`
+	for _, tc := range []struct {
+		reference string
+		accepted  bool
+	}{
+		{"88888888-8888-4888-8888-888888888888", true},
+		{"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", false},
+	} {
+		blocks := specBlocks(strings.Replace(specBlockLogic(action), `"updateUuid":null`, `"updateUuid":"`+tc.reference+`"`, 1))
+		plan := formResourceTestNew(t, &formResourceTestAPI{}).plan(blocks, "DRAFT", nil, nil)
+		if formResourceTestHasErrors(plan.Diagnostics) == tc.accepted {
+			t.Fatalf("updateUuid %s: %v", tc.reference, formResourceTestDiagnosticText(plan.Diagnostics))
+		}
+	}
+}
+
 func TestSpecFormExternalRenameIsDrift(t *testing.T) {
 	api := &formResourceTestAPI{}
 	p := formResourceTestNew(t, api)
