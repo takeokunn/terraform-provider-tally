@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,6 +33,15 @@ type inviteResourceTransport struct {
 	lowercaseEmail                                      bool
 	hideWorkspaceInvite                                 bool
 	attempts                                            map[string]int
+	listsAfterPost                                      int
+}
+
+// reportedEmail answers with another recipient for the sent invitation when the fault covers this list.
+func (m *inviteResourceTransport) reportedEmail(faults ...string) string {
+	if m.attempts["POST"] > 0 && slices.Contains(faults, m.createFault) {
+		return "other@example.invalid"
+	}
+	return m.email
 }
 
 func (m *inviteResourceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -67,7 +77,14 @@ func (m *inviteResourceTransport) RoundTrip(req *http.Request) (*http.Response, 
 				invites = append(invites, map[string]any{"id": "invite1", "organizationId": "org1", "email": "person@example.invalid"})
 			}
 			if m.inviteID != "" && !m.hideOrganizationInvite {
-				invites = append(invites, map[string]string{"id": m.inviteID, "organizationId": "org1", "email": m.email})
+				email := m.email
+				if m.attempts["POST"] > 0 {
+					// The first list after sending identifies the invitation; only later lists change.
+					if m.listsAfterPost++; m.listsAfterPost > 1 {
+						email = m.reportedEmail("moved_organization", "moved_both")
+					}
+				}
+				invites = append(invites, map[string]string{"id": m.inviteID, "organizationId": "org1", "email": email})
 			}
 			b, _ := json.Marshal(invites)
 			body = string(b)
@@ -91,7 +108,7 @@ func (m *inviteResourceTransport) RoundTrip(req *http.Request) (*http.Response, 
 					}
 					for _, workspace := range m.workspaces {
 						if workspace == id && m.inviteID != "" && !m.hideWorkspaceInvite && !(m.duplicateFirstAndOmitSecond && id == "ws2") {
-							invites = append(invites, map[string]any{"id": m.inviteID, "email": m.email, "workspaceIds": m.workspaces})
+							invites = append(invites, map[string]any{"id": m.inviteID, "email": m.reportedEmail("moved_workspace", "moved_both"), "workspaceIds": m.workspaces})
 							if m.duplicateFirstAndOmitSecond && id == "ws1" {
 								invites = append(invites, map[string]any{"id": m.inviteID, "email": m.email, "workspaceIds": m.workspaces})
 							}

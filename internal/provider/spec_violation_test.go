@@ -295,7 +295,7 @@ func TestSpecInviteReplacementConfirmsCancellation(t *testing.T) {
 
 // A uniquely listed new invitation is kept even when the checks after it fail.
 func TestSpecInviteUnverifiedCreationKeepsID(t *testing.T) {
-	for _, fault := range []string{"wrong_workspaces", "workspaces_forbidden_after_post"} {
+	for _, fault := range []string{"wrong_workspaces", "workspaces_forbidden_after_post", "moved_organization", "moved_workspace", "moved_both"} {
 		for _, replace := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s_replace_%t", fault, replace), func(t *testing.T) {
 				m := &inviteResourceTransport{createFault: fault}

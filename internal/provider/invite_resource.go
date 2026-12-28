@@ -281,6 +281,23 @@ func (inv *inviteResourceInventory) preflight(email string, ids []string, ignore
 	}
 	return nil
 }
+
+// sentTo reports whether every listing of the invitation names the recipient.
+func (inv *inviteResourceInventory) sentTo(id, email string) bool {
+	for _, i := range inv.invites {
+		if i.ID == id && !strings.EqualFold(i.Email, email) {
+			return false
+		}
+	}
+	for _, w := range inv.workspaces {
+		for _, i := range *w.Invites {
+			if i.ID == id && !strings.EqualFold(i.Email, email) {
+				return false
+			}
+		}
+	}
+	return true
+}
 func inviteResourceSameIDs(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -366,6 +383,10 @@ func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) err
 	if err != nil {
 		m.ID = types.StringValue(id)
 		return fmt.Errorf("Invitation was sent and its ID is saved, but it cannot be verified.")
+	}
+	if !inv.sentTo(id, m.Email.ValueString()) {
+		m.ID = types.StringValue(id)
+		return fmt.Errorf("Invitation was sent and its ID is saved, but it is now listed for another recipient.")
 	}
 	for _, w := range inv.workspaces {
 		for _, i := range *w.Invites {
