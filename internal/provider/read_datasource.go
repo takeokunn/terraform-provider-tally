@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -99,7 +98,7 @@ func (d *datasourceReader) Schema(_ context.Context, _ datasource.SchemaRequest,
 	for name, field := range datasourceOutputFields(d.spec.op) {
 		attributes[name] = datasourceAttribute(field)
 	}
-	if d.spec.paginated {
+	if d.spec.paginated && d.spec.op != tally.ListSubmissions {
 		attributes["result_page"] = schema.Int64Attribute{Computed: true}
 		attributes["page_size"] = schema.Int64Attribute{Computed: true}
 		attributes["total_count"] = schema.Int64Attribute{Computed: true}
@@ -397,11 +396,6 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 		switch field.key {
 		case "$":
 			raw = decoded
-		case "@questions":
-			raw = meta["questions"]
-		case "@total.all", "@total.completed", "@total.partial":
-			totals, _ := meta["totalNumberOfSubmissionsPerFilter"].(map[string]any)
-			raw = totals[strings.TrimPrefix(field.key, "@total.")]
 		default:
 			raw = object[field.key]
 		}
@@ -412,7 +406,7 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 		}
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(name), value)...)
 	}
-	if d.spec.paginated {
+	if d.spec.paginated && d.spec.op != tally.ListSubmissions {
 		if request.Query.Get("page") == "" {
 			items, _ := decoded.([]any)
 			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("result_page"), types.Int64Null())...)
@@ -428,13 +422,6 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 				total, _ = meta["totalCount"].(float64)
 			case tally.ListWebhookEvents:
 				total, _ = meta["totalNumberOfEvents"].(float64)
-			case tally.ListSubmissions:
-				totals, _ := meta["totalNumberOfSubmissionsPerFilter"].(map[string]any)
-				filter := request.Query.Get("filter")
-				if filter == "" {
-					filter = "all"
-				}
-				total, _ = totals[filter].(float64)
 			}
 			page, _ := meta["page"].(float64)
 			limit, _ := meta["limit"].(float64)

@@ -18,7 +18,7 @@ func TestDataSourceRedaction(t *testing.T) {
 		query   url.Values
 		allowed []string
 	}{
-		{GetSubmission, `{"submission":{"id":"s","locale":"en","responses":[{"answer":"marker-secret"}],"pdfUrl":"marker-secret"},"questions":[{"id":"q","type":"TEXT","title":"Title","unknown":"marker-secret"}]}`, map[string]string{"formId": "f", "submissionId": "s"}, nil, []string{`"locale":"en"`, `"title":"Title"`}},
+		{GetSubmission, `{"submission":{"id":"s","locale":"marker-locale","responses":[{"answer":"marker-secret"}],"pdfUrl":"marker-secret"},"questions":[{"id":"q","type":"TEXT","title":"marker-title","unknown":"marker-secret"}]}`, map[string]string{"formId": "f", "submissionId": "s"}, nil, []string{`"id":"s"`}},
 		{ListWebhookEvents, `{"page":1,"limit":1,"hasMore":false,"totalNumberOfEvents":1,"events":[{"id":"e","webhookId":"w","payload":{"answer":"marker-secret"},"response":"marker-secret"}]}`, map[string]string{"webhookId": "w"}, url.Values{"page": {"1"}}, []string{`"webhookId":"w"`}},
 	} {
 		client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -31,7 +31,7 @@ func TestDataSourceRedaction(t *testing.T) {
 		if err := client.Do(context.Background(), Request{Operation: tc.op, IDs: tc.ids, Query: tc.query}, &raw); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(raw), "marker-secret") {
+		if strings.Contains(string(raw), "marker-secret") || strings.Contains(string(raw), "marker-locale") || strings.Contains(string(raw), "marker-title") {
 			t.Fatal("secret retained")
 		}
 		for _, want := range tc.allowed {
@@ -55,7 +55,7 @@ func TestDataSourceListMetadata(t *testing.T) {
 		calls := 0
 		client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
 			calls++
-			body := `{"page":1,"limit":1,"hasMore":true,"totalNumberOfSubmissionsPerFilter":{"all":2},"questions":[{"id":"q","title":"Title","unknown":"marker-secret"}],"submissions":[{"id":"a","locale":"en","responses":[{"answer":"marker-secret"}]}]}`
+			body := `{"page":1,"limit":1,"hasMore":true,"totalNumberOfSubmissionsPerFilter":{"all":2,"unknown":"marker-secret"},"questions":[{"id":"q","title":"Title","unknown":"marker-secret"}],"submissions":[{"id":"a","locale":"en","responses":[{"answer":"marker-secret"}]}]}`
 			status := 200
 			if calls == 2 {
 				body = `{"page":2,"limit":1,"hasMore":false,"totalNumberOfSubmissionsPerFilter":{"all":2},"questions":[{"id":"q","title":"Title"}],"submissions":[{"id":"b"}]}`
@@ -75,7 +75,7 @@ func TestDataSourceListMetadata(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || len(items) != 2 || !strings.Contains(string(metadata), `"title":"Title"`) || strings.Contains(string(metadata), "marker-secret") {
+		if err != nil || len(items) != 2 || !strings.Contains(string(metadata), `"all":2`) || strings.Contains(string(metadata), "marker-secret") || strings.Contains(string(metadata), `"questions"`) || strings.Contains(string(metadata), `"locale"`) {
 			t.Fatalf("items=%d metadata=%s error=%v", len(items), metadata, err)
 		}
 	}

@@ -3,11 +3,16 @@ package tally
 import "encoding/json"
 
 type submissionMetadata struct {
-	ID          string  `json:"id"`
-	FormID      string  `json:"formId,omitempty"`
-	IsCompleted *bool   `json:"isCompleted,omitempty"`
-	SubmittedAt string  `json:"submittedAt,omitempty"`
-	Locale      *string `json:"locale,omitempty"`
+	ID          string `json:"id"`
+	FormID      string `json:"formId,omitempty"`
+	IsCompleted *bool  `json:"isCompleted,omitempty"`
+	SubmittedAt string `json:"submittedAt,omitempty"`
+}
+
+type submissionTotalsMetadata struct {
+	All       *int `json:"all,omitempty"`
+	Completed *int `json:"completed,omitempty"`
+	Partial   *int `json:"partial,omitempty"`
 }
 
 type eventMetadata struct {
@@ -18,12 +23,6 @@ type eventMetadata struct {
 	StatusCode     *int   `json:"statusCode,omitempty"`
 	CreatedAt      string `json:"createdAt,omitempty"`
 	UpdatedAt      string `json:"updatedAt,omitempty"`
-}
-
-type questionMetadata struct {
-	ID    string `json:"id"`
-	Type  string `json:"type,omitempty"`
-	Title string `json:"title,omitempty"`
 }
 
 type webhookMetadata struct {
@@ -46,7 +45,6 @@ func redactResponse(op Operation, data []byte) ([]byte, error) {
 	case GetSubmission:
 		var value struct {
 			Submission *submissionMetadata `json:"submission"`
-			Questions  []questionMetadata  `json:"questions,omitempty"`
 		}
 		if err := json.Unmarshal(data, &value); err != nil || value.Submission == nil || value.Submission.ID == "" {
 			return nil, &Error{Kind: Malformed}
@@ -54,12 +52,11 @@ func redactResponse(op Operation, data []byte) ([]byte, error) {
 		return json.Marshal(value)
 	case ListSubmissions:
 		var value struct {
-			Page        json.RawMessage      `json:"page"`
-			Limit       json.RawMessage      `json:"limit"`
-			HasMore     json.RawMessage      `json:"hasMore"`
-			Totals      json.RawMessage      `json:"totalNumberOfSubmissionsPerFilter"`
-			Submissions []submissionMetadata `json:"submissions"`
-			Questions   []questionMetadata   `json:"questions,omitempty"`
+			Page        json.RawMessage           `json:"page"`
+			Limit       json.RawMessage           `json:"limit"`
+			HasMore     json.RawMessage           `json:"hasMore"`
+			Totals      *submissionTotalsMetadata `json:"totalNumberOfSubmissionsPerFilter"`
+			Submissions []submissionMetadata      `json:"submissions"`
 		}
 		if err := json.Unmarshal(data, &value); err != nil || value.Submissions == nil {
 			return nil, &Error{Kind: Malformed}

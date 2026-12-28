@@ -44,7 +44,7 @@ var datasourceWorkspaceFields = datasourceMerge(datasourceFields("string", "id",
 var datasourceFormFields = datasourceMerge(datasourceFields("string", "id", "id", "name", "name", "workspace_id", "workspaceId", "status", "status", "created_at", "createdAt", "updated_at", "updatedAt"), datasourceFields("number", "number_of_submissions", "numberOfSubmissions"), datasourceFields("bool", "is_closed", "isClosed"), map[string]datasourceField{"payments": datasourceObject("payments", "objects", datasourceMerge(datasourceFields("number", "amount", "amount"), datasourceFields("string", "currency", "currency")))})
 var datasourceQuestionFields = datasourceFields("string", "id", "id", "type", "type", "title", "title")
 var datasourceFormQuestionFields = datasourceMerge(datasourceQuestionFields, datasourceFields("string", "form_id", "formId", "created_at", "createdAt", "updated_at", "updatedAt"), datasourceFields("bool", "is_deleted", "isDeleted", "is_title_modified_by_user", "isTitleModifiedByUser"), datasourceFields("number", "number_of_responses", "numberOfResponses"), map[string]datasourceField{"fields": datasourceObject("fields", "objects", datasourceFields("string", "uuid", "uuid", "type", "type", "block_group_uuid", "blockGroupUuid", "title", "title"))})
-var datasourceSubmissionFields = datasourceMerge(datasourceFields("string", "id", "id", "form_id", "formId", "submitted_at", "submittedAt", "locale", "locale"), datasourceFields("bool", "is_completed", "isCompleted"))
+var datasourceSubmissionFields = datasourceMerge(datasourceFields("string", "id", "id", "form_id", "formId", "submitted_at", "submittedAt"), datasourceFields("bool", "is_completed", "isCompleted"))
 var datasourceWebhookFields = datasourceMerge(datasourceFields("string", "id", "id", "form_id", "formId", "url", "url", "created_at", "createdAt", "updated_at", "updatedAt", "last_synced_at", "lastSyncedAt"), datasourceFields("bool", "is_enabled", "isEnabled"), map[string]datasourceField{"event_types": {key: "eventTypes", kind: "strings"}})
 var datasourceEventFields = datasourceMerge(datasourceFields("string", "id", "id", "webhook_id", "webhookId", "created_at", "createdAt", "event_type", "eventType", "delivery_status", "deliveryStatus"), datasourceFields("number", "status_code", "statusCode"))
 
@@ -69,9 +69,9 @@ func datasourceOutputFields(op tally.Operation) map[string]datasourceField {
 	case tally.ListQuestions:
 		return map[string]datasourceField{"questions": datasourceObject("questions", "objects", datasourceFormQuestionFields), "has_responses": {key: "hasResponses", kind: "bool"}}
 	case tally.ListSubmissions:
-		return map[string]datasourceField{"submissions": datasourceObject("$", "objects", datasourceSubmissionFields), "questions": datasourceObject("@questions", "objects", datasourceQuestionFields), "all_count": {key: "@total.all", kind: "number"}, "completed_count": {key: "@total.completed", kind: "number"}, "partial_count": {key: "@total.partial", kind: "number"}}
+		return map[string]datasourceField{"submissions": datasourceObject("$", "objects", datasourceSubmissionFields)}
 	case tally.GetSubmission:
-		return map[string]datasourceField{"submission": datasourceObject("submission", "object", datasourceSubmissionFields), "questions": datasourceObject("questions", "objects", datasourceQuestionFields)}
+		return map[string]datasourceField{"submission": datasourceObject("submission", "object", datasourceSubmissionFields)}
 	case tally.ListWebhooks:
 		return map[string]datasourceField{"webhooks": datasourceObject("$", "objects", datasourceWebhookFields)}
 	case tally.ListWebhookEvents:

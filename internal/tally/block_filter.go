@@ -49,6 +49,12 @@ func datasourceFilterSchema(schema *openapi3.Schema, value any, depth int) (any,
 	if schema == nil || depth > 128 {
 		return nil, &Error{Kind: Malformed}
 	}
+	if value == nil {
+		if schema.VisitJSON(nil) == nil {
+			return nil, nil
+		}
+		return nil, &Error{Kind: Malformed}
+	}
 	for _, variants := range []openapi3.SchemaRefs{schema.OneOf, schema.AnyOf} {
 		if len(variants) == 0 {
 			continue
