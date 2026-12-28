@@ -20,8 +20,12 @@ gpg --batch --import "$TALLY_RELEASE_PUBLIC_KEY"
 curl -fsSL "$base/${name}_SHA256SUMS" -o "$work/SHA256SUMS"
 curl -fsSL "$base/${name}_SHA256SUMS.sig" -o "$work/SHA256SUMS.sig"
 gpg --batch --status-fd 1 --verify "$work/SHA256SUMS.sig" "$work/SHA256SUMS" > "$work/signature-status"
-awk '$1 == "[GNUPG:]" && $2 == "GOODSIG" { found=1 } END { exit !found }' "$work/signature-status"
-awk -v f="$fingerprint" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && ($3 == f || $NF == f) { found=1 } END { exit !found }' "$work/signature-status"
+awk -v f="$fingerprint" '
+  $1 == "[GNUPG:]" && $2 ~ /^(EXPSIG|EXPKEYSIG|REVKEYSIG|KEYEXPIRED|SIGEXPIRED|KEYREVOKED)$/ { bad=1 }
+  $1 == "[GNUPG:]" && $2 == "GOODSIG" { good++ }
+  $1 == "[GNUPG:]" && $2 == "VALIDSIG" { valid++; if ($3 == f || $NF == f) trusted++ }
+  END { exit !(good == 1 && valid == 1 && trusted == 1 && !bad) }
+' "$work/signature-status"
 manifest="${name}_manifest.json"
 curl -fsSL "$base/$manifest" -o "$work/$manifest"
 jq -e '.version == 1 and .metadata.protocol_versions == ["6.0"]' "$work/$manifest" > /dev/null
