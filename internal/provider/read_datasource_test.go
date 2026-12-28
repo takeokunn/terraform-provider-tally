@@ -197,11 +197,18 @@ func TestDataSources(t *testing.T) {
 		}
 		datasourceTestState(t, server, "tally_analytics_drop_off", read, `{"form_id":"form","period":"7d","stats":null,"data":null,"data_available_since":null,"should_show_data_cutoff_notice":null,"has_conditional_logic":null}`)
 	})
-	t.Run("after ID without page rejected", func(t *testing.T) {
+	t.Run("after ID without page reads every page", func(t *testing.T) {
 		calls := 0
-		server := testharness.Server(formDataSourceTransport(func(*http.Request) (*http.Response, error) { calls++; return nil, fmt.Errorf("unexpected request") }), nil, []func() datasource.DataSource{provider.NewSubmissionsDataSource})
+		server := testharness.Server(formDataSourceTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.Query().Get("afterId") != "previous" || r.URL.Query().Get("page") != fmt.Sprint(calls) {
+				t.Fatalf("unexpected query: %s", r.URL.RawQuery)
+			}
+			body := fmt.Sprintf(`{"submissions":[{"id":"s%d"}],"page":%d,"limit":1,"totalNumberOfSubmissionsPerFilter":{"all":10},"hasMore":%t}`, calls, calls, calls < 2)
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}), nil, []func() datasource.DataSource{provider.NewSubmissionsDataSource})
 		read := datasourceTestRead(t, server, "tally_submissions", map[string]any{"form_id": "form", "after_id": "previous"})
-		if calls != 0 || !datasourceTestHasError(read.Diagnostics) {
+		if calls != 2 || datasourceTestHasError(read.Diagnostics) {
 			t.Fatalf("calls=%d diagnostics=%v", calls, read.Diagnostics)
 		}
 	})

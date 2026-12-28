@@ -132,6 +132,23 @@ func (d *datasourceReader) Configure(_ context.Context, req datasource.Configure
 	}
 	d.client = client
 }
+
+// datasourcePageMatchesTotal assumes every earlier page was full.
+func datasourcePageMatchesTotal(page, limit, count, total int, more bool) bool {
+	if page-1 > total/limit {
+		return count == 0 && !more
+	}
+	offset := (page - 1) * limit
+	switch {
+	case more:
+		return count > 0 && total > offset+count
+	case count == 0:
+		return total <= offset
+	default:
+		return total == offset+count
+	}
+}
+
 func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	if d.client == nil {
 		resp.Diagnostics.AddError("Unable to read", "Provider was not configured.")
@@ -257,7 +274,8 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 				resp.Diagnostics.AddError("Invalid response", "The requested page has inconsistent totals.")
 				return
 			}
-			if *page.Page == 1 && request.Query.Get("afterId") == "" && request.Query.Get("startDate") == "" && request.Query.Get("endDate") == "" && ((!*page.HasMore && *total != len(items)) || (*page.HasMore && *total <= len(items))) {
+			filtered := request.Query.Get("afterId") != "" || request.Query.Get("startDate") != "" || request.Query.Get("endDate") != ""
+			if !filtered && !datasourcePageMatchesTotal(*page.Page, *page.Limit, len(items), *total, *page.HasMore) {
 				resp.Diagnostics.AddError("Invalid response", "The requested page has inconsistent totals.")
 				return
 			}

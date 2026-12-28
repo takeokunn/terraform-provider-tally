@@ -70,6 +70,8 @@ type formResourceTestAPI struct {
 	lastSettings          map[string]any
 	createPasswordPresent bool
 	changeLanguageOnPatch bool
+	rewriteTextOnPatch    bool
+	keepOnDelete          bool
 }
 
 func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -296,6 +298,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			} else if a.settingsMode == "drop-omitted" {
 				a.settings = map[string]any{}
 			}
+			if a.rewriteTextOnPatch {
+				a.blocks[1].(map[string]any)["payload"] = map[string]any{"html": "rewritten"}
+			}
 			if a.changeLanguageOnPatch {
 				a.settings["language"] = "zh-CN"
 			}
@@ -320,7 +325,7 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				status = 404
 				break
 			}
-			a.exists = false
+			a.exists = a.keepOnDelete
 			status = 204
 			if a.deleteStatus != 0 {
 				status = a.deleteStatus
@@ -849,6 +854,17 @@ func formResourceTestBranches(t *testing.T) {
 	}
 }
 
+// formResourceTestManyBlocks returns the title and count text blocks with distinct UUIDs.
+func formResourceTestManyBlocks(count int) string {
+	var b strings.Builder
+	b.WriteString("[" + formResourceTestTitle)
+	for i := range count {
+		id := fmt.Sprintf("%08x-3333-4333-8333-333333333333", i)
+		b.WriteString("," + strings.ReplaceAll(formResourceTestText, "22222222-2222-4222-8222-222222222222", id))
+	}
+	b.WriteString("]")
+	return b.String()
+}
 func formResourceTestInvalid(t *testing.T) {
 	title := "[" + formResourceTestTitle + "]"
 	wrongGroup := strings.Replace(formResourceTestText, `"groupUuid":"22222222-2222-4222-8222-222222222222"`, `"groupUuid":"not-a-uuid"`, 1)
@@ -870,7 +886,7 @@ func formResourceTestInvalid(t *testing.T) {
 		{"missing-field-reference", "[" + missingReference + "," + formResourceTestInput + "]", nil, nil},
 		{"missing-field-group", "[" + missingGroup + "," + formResourceTestInput + "]", nil, nil},
 		{"duplicate-nested-id", "[" + duplicateReferenceID + "," + formResourceTestInput + "]", nil, nil},
-		{"too-many", "[" + strings.Repeat(formResourceTestText+",", 65536) + formResourceTestTitle + "]", nil, nil},
+		{"too-many", formResourceTestManyBlocks(65536), nil, nil},
 		{"password-in-settings", title, &password, nil},
 		{"nested-password", title, &nestedPassword, nil},
 		{"question-change", title, nil, map[string]string{"question1": "Changed"}},
@@ -885,8 +901,17 @@ func formResourceTestInvalid(t *testing.T) {
 			if strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "protected-value") {
 				t.Fatal("diagnostics contain a secret")
 			}
+			if tc.name == "too-many" && !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "at most 65536 blocks") {
+				t.Fatal("the block limit did not reject the form")
+			}
 		})
 	}
+	t.Run("limit", func(t *testing.T) {
+		p := formResourceTestNew(t, &formResourceTestAPI{})
+		if result := p.plan(formResourceTestManyBlocks(65535), "DRAFT", nil, nil); formResourceTestHasErrors(result.Diagnostics) {
+			t.Fatal("65536 blocks were rejected")
+		}
+	})
 }
 
 func formResourceTestReferences(t *testing.T) {

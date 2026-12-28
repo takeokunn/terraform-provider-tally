@@ -13,7 +13,7 @@ resource "tally_folder" "example" {
 }
 ```
 
-A move requires `allow_children_move = true` if descendant folders or any forms in the workspace may be affected. Form membership in a folder cannot be verified. If a folder was deleted externally, use `terraform state rm` for its stale state entry before reconciling.
+A move requires `allow_children_move = true` if descendant folders or any forms in the workspace may be affected. Form membership in a folder cannot be verified. The flag is read at apply time and is not stored in state. Moving a parent folder to another workspace also moves its descendants; a refresh then reports the new `workspace_id` for each of them. If a folder was deleted externally, use `terraform state rm` for its stale state entry before reconciling.
 
 ## Attributes
 
@@ -23,7 +23,7 @@ A move requires `allow_children_move = true` if descendant folders or any forms 
 | `workspace_id` | string | required |
 | `name` | string | required |
 | `parent_id` | string | optional |
-| `allow_children_move` | bool | optional |
+| `allow_children_move` | bool | optional, write-only |
 
 ## Import
 

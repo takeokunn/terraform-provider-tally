@@ -3,6 +3,8 @@ package provider
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -14,8 +16,25 @@ type datasourceField struct {
 	key    string
 	kind   string
 	fields map[string]datasourceField
+	// unordered lists have no meaningful order and are sorted by identifier.
+	unordered bool
 }
 
+func datasourceSet(key, kind string, fields map[string]datasourceField) datasourceField {
+	return datasourceField{key: key, kind: kind, fields: fields, unordered: true}
+}
+func datasourceSorted(list []any) []any {
+	identity := func(v any) string {
+		if object, ok := v.(map[string]any); ok {
+			v = object["id"]
+		}
+		id, _ := v.(string)
+		return id
+	}
+	sorted := slices.Clone(list)
+	slices.SortStableFunc(sorted, func(a, b any) int { return strings.Compare(identity(a), identity(b)) })
+	return sorted
+}
 func datasourceFields(kind string, names ...string) map[string]datasourceField {
 	out := make(map[string]datasourceField, len(names)/2)
 	for i := 0; i < len(names); i += 2 {
@@ -38,9 +57,9 @@ func datasourceObject(key, kind string, fields map[string]datasourceField) datas
 
 var datasourceUserFields = datasourceFields("string", "id", "id", "first_name", "firstName", "last_name", "lastName", "full_name", "fullName", "email", "email", "organization_id", "organizationId")
 var datasourceInviteFields = datasourceFields("string", "id", "id", "organization_id", "organizationId", "email", "email", "created_at", "createdAt", "updated_at", "updatedAt")
-var datasourceWorkspaceInviteFields = datasourceMerge(datasourceFields("string", "id", "id", "email", "email"), map[string]datasourceField{"workspace_ids": {key: "workspaceIds", kind: "strings"}})
+var datasourceWorkspaceInviteFields = datasourceMerge(datasourceFields("string", "id", "id", "email", "email"), map[string]datasourceField{"workspace_ids": datasourceSet("workspaceIds", "strings", nil)})
 var datasourceFolderFields = datasourceFields("string", "id", "id", "name", "name", "workspace_id", "workspaceId", "parent_id", "parentId", "created_by_user_id", "createdByUserId", "created_at", "createdAt", "updated_at", "updatedAt")
-var datasourceWorkspaceFields = datasourceMerge(datasourceFields("string", "id", "id", "name", "name", "created_by_user_id", "createdByUserId", "created_at", "createdAt", "updated_at", "updatedAt"), datasourceFields("number", "index", "index"), map[string]datasourceField{"members": datasourceObject("members", "objects", datasourceUserFields), "invites": datasourceObject("invites", "objects", datasourceWorkspaceInviteFields), "folders": datasourceObject("folders", "objects", datasourceFolderFields)})
+var datasourceWorkspaceFields = datasourceMerge(datasourceFields("string", "id", "id", "name", "name", "created_by_user_id", "createdByUserId", "created_at", "createdAt", "updated_at", "updatedAt"), datasourceFields("number", "index", "index"), map[string]datasourceField{"members": datasourceSet("members", "objects", datasourceUserFields), "invites": datasourceSet("invites", "objects", datasourceWorkspaceInviteFields), "folders": datasourceSet("folders", "objects", datasourceFolderFields)})
 var datasourceFormFields = datasourceMerge(datasourceFields("string", "id", "id", "name", "name", "workspace_id", "workspaceId", "status", "status", "created_at", "createdAt", "updated_at", "updatedAt"), datasourceFields("number", "number_of_submissions", "numberOfSubmissions"), datasourceFields("bool", "is_closed", "isClosed"), map[string]datasourceField{"payments": datasourceObject("payments", "objects", datasourceMerge(datasourceFields("number", "amount", "amount"), datasourceFields("string", "currency", "currency")))})
 var datasourceQuestionFields = datasourceFields("string", "id", "id", "type", "type", "title", "title")
 var datasourceFormQuestionFields = datasourceMerge(datasourceQuestionFields, datasourceFields("string", "form_id", "formId", "created_at", "createdAt", "updated_at", "updatedAt"), datasourceFields("bool", "is_deleted", "isDeleted", "is_title_modified_by_user", "isTitleModifiedByUser"), datasourceFields("number", "number_of_responses", "numberOfResponses"), map[string]datasourceField{"fields": datasourceObject("fields", "objects", datasourceFields("string", "uuid", "uuid", "type", "type", "block_group_uuid", "blockGroupUuid", "title", "title"))})
@@ -199,6 +218,9 @@ func datasourceValue(field datasourceField, value any) (attr.Value, error) {
 		list, ok := value.([]any)
 		if !ok {
 			return nil, invalid
+		}
+		if field.unordered {
+			list = datasourceSorted(list)
 		}
 		values := make([]attr.Value, 0, len(list))
 		for _, item := range list {

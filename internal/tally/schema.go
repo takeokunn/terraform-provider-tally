@@ -20,6 +20,27 @@ var schemas struct {
 	err         error
 }
 
+// loadDocument parses the bundled API document. The validator does not enforce the uuid format,
+// so a utility identifier would match both branches of a field reference's oneOf.
+func loadDocument() (*openapi3.T, error) {
+	doc, err := openapi3.NewLoader().LoadFromData(openAPISpec)
+	if err != nil {
+		return nil, err
+	}
+	field, utility := doc.Components.Schemas["Field"], doc.Components.Schemas["UtilityUuid"]
+	if field == nil || field.Value == nil || utility == nil {
+		return nil, &Error{Kind: Invalid}
+	}
+	for _, name := range []string{"uuid", "blockGroupUuid"} {
+		property := field.Value.Properties[name]
+		if property == nil || property.Value == nil || len(property.Value.OneOf) != 2 || property.Value.OneOf[0].Value == nil || property.Value.OneOf[0].Value.Format != "uuid" {
+			return nil, &Error{Kind: Invalid}
+		}
+		property.Value.OneOf[0].Value.Not = utility
+	}
+	return doc, nil
+}
+
 // ValidateRequestBody checks a request body against the bundled API schema.
 func ValidateRequestBody(op Operation, body any) bool {
 	if _, ok := operations[op]; !ok || operations[op].excluded || body == nil {
@@ -31,7 +52,7 @@ func ValidateRequestBody(op Operation, body any) bool {
 
 func validBody(opName Operation, body []byte) bool {
 	schemas.Do(func() {
-		doc, err := openapi3.NewLoader().LoadFromData(openAPISpec)
+		doc, err := loadDocument()
 		if err != nil {
 			schemas.err = err
 			return

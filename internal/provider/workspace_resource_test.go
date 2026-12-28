@@ -34,6 +34,9 @@ type workspaceFolderTransport struct {
 	failPost         bool
 	wrongWorkspaceID bool
 	ignorePatch      bool
+	ignoreDelete     bool
+	denyOtherList    bool
+	missingSource    bool
 	requests         []string
 }
 
@@ -52,6 +55,13 @@ func (m *workspaceFolderTransport) RoundTrip(r *http.Request) (*http.Response, e
 		if m.badPage {
 			out = map[string]any{"items": []any{}, "page": 1, "limit": 50, "total": 1, "hasMore": true}
 		}
+	} else if path == "/workspaces" && r.Method == "GET" {
+		items := []any{map[string]any{"id": "w", "name": "container"}, map[string]any{"id": "x", "name": "container"}}
+		out = map[string]any{"items": items, "page": 1, "limit": 50, "total": 2, "hasMore": false}
+	} else if m.denyOtherList && path == "/workspaces/x/folders" {
+		status = 403
+	} else if m.missingSource && (path == "/workspaces/w" || path == "/workspaces/w/folders") && r.Method == "GET" {
+		status = 404
 	} else if m.failFolders && path == "/workspaces/w/folders" && r.Method == "GET" {
 		status = 403
 	} else if (path == "/workspaces/w/folders" || path == "/workspaces/x/folders") && r.Method == "GET" {
@@ -105,7 +115,7 @@ func (m *workspaceFolderTransport) RoundTrip(r *http.Request) (*http.Response, e
 		if m.denyAfterWrite {
 			m.denied = true
 		}
-	} else if ((path == "/workspaces/w" && !m.folder) || (path == "/workspaces/w/folders/f" && m.folder)) && r.Method == "PATCH" {
+	} else if ((path == "/workspaces/w" && !m.folder) || (m.folder && (path == "/workspaces/w/folders/f" || path == "/workspaces/x/folders/f"))) && r.Method == "PATCH" {
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		m.patchBody = b
@@ -129,7 +139,7 @@ func (m *workspaceFolderTransport) RoundTrip(r *http.Request) (*http.Response, e
 			m.denied = true
 		}
 	} else if ((path == "/workspaces/w" && !m.folder) || (path == "/workspaces/w/folders/f" && m.folder)) && r.Method == "DELETE" {
-		m.exists = false
+		m.exists = m.ignoreDelete
 		status = 204
 	} else {
 		status = 404
@@ -497,8 +507,7 @@ func TestWorkspaceFolder(t *testing.T) {
 		}
 		m.badPage = false
 		m.requests = nil
-		plan = value("p", true)
-		moved, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: plan})
+		moved, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: value("p", true)})
 		if err != nil || len(moved.Diagnostics) != 0 {
 			t.Fatalf("permitted move: %v %v", moved, err)
 		}

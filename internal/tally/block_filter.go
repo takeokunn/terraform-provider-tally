@@ -15,7 +15,7 @@ var datasourceBlockSchema struct {
 
 func FilterBlock(raw json.RawMessage) (json.RawMessage, error) {
 	datasourceBlockSchema.Do(func() {
-		doc, err := openapi3.NewLoader().LoadFromData(openAPISpec)
+		doc, err := loadDocument()
 		if err != nil {
 			datasourceBlockSchema.err = err
 			return

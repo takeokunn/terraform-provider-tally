@@ -129,13 +129,13 @@ func (r *workspaceResource) Create(ctx context.Context, req resource.CreateReque
 	var o workspaceResourceObject
 	err := r.client.Do(ctx, tally.Request{Operation: tally.CreateWorkspace, Body: map[string]any{"name": m.Name.ValueString()}}, &o)
 	if err != nil || !workspaceResourceValidID(o.ID) {
-		resp.Diagnostics.AddError("Unable to create workspace", workspaceResourceError(err))
+		resp.Diagnostics.AddError("Unable to create workspace", workspaceResourceError(err)+" The creation outcome is unknown. List workspaces with the tally_workspaces data source and import an existing one before applying again.")
 		return
 	}
 	m.ID = types.StringValue(o.ID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	if o.Name != m.Name.ValueString() {
-		resp.Diagnostics.AddError("Unable to verify created workspace", workspaceResourceError(nil))
+		resp.Diagnostics.AddError("Unable to verify created workspace", workspaceResourceError(nil)+" Check the workspace ID in Terraform state against Tally. If the workspace should remain managed, run terraform untaint before applying again.")
 	}
 }
 func (r *workspaceResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -219,6 +219,10 @@ func (r *workspaceResource) Delete(ctx context.Context, req resource.DeleteReque
 	}
 	if err = r.client.Do(ctx, tally.Request{Operation: tally.DeleteWorkspace, IDs: map[string]string{"workspaceId": id}}, nil); err != nil {
 		resp.Diagnostics.AddError("Unable to delete workspace", workspaceResourceError(err))
+		return
+	}
+	if _, err = workspaceResourceGet(ctx, r.client, id); !workspaceResourceNotFound(err) {
+		resp.Diagnostics.AddError("Unable to confirm workspace deletion", "The workspace is still readable or cannot be checked after deletion. Inspect the workspace before retrying.")
 	}
 }
 func (r *workspaceResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

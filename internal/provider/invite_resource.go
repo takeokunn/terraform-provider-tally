@@ -46,6 +46,8 @@ type inviteResourceInventory struct {
 	workspaces []inviteResourceWorkspace
 }
 
+const inviteResourceReconcile = "list invitations with the tally_invites data source and import an existing one as organization_id/invite_id before applying again."
+
 var inviteResourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func NewInviteResource() resource.Resource { return &inviteResource{} }
@@ -327,37 +329,37 @@ func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) err
 	}
 	err = r.client.Do(ctx, tally.Request{Operation: tally.CreateInvite, ExpectedStatus: 204, IDs: map[string]string{"organizationId": m.OrganizationID.ValueString()}, Body: map[string]any{"workspaceIds": ids, "emails": m.Email.ValueString()}}, nil)
 	if err != nil {
-		return fmt.Errorf("Invitation outcome is unknown; check before applying again.")
+		return fmt.Errorf("Invitation outcome is unknown; %s", inviteResourceReconcile)
 	}
 	inv, err = r.inventory(ctx, m.OrganizationID.ValueString())
 	if err != nil {
-		return fmt.Errorf("Invitation was sent but cannot be verified; check before applying again.")
+		return fmt.Errorf("Invitation was sent but cannot be verified; %s", inviteResourceReconcile)
 	}
 	var id string
 	for _, i := range inv.invites {
 		if strings.EqualFold(i.Email, m.Email.ValueString()) {
 			if id != "" {
-				return fmt.Errorf("Invitation was sent but its identity is ambiguous; check before applying again.")
+				return fmt.Errorf("Invitation was sent but its identity is ambiguous; %s", inviteResourceReconcile)
 			}
 			id = i.ID
 		}
 	}
 	if id == "" {
-		return fmt.Errorf("Invitation was sent but its identity is unavailable; check before applying again.")
+		return fmt.Errorf("Invitation was sent but its identity is unavailable; %s", inviteResourceReconcile)
 	}
 	if existingIDs[id] {
-		return fmt.Errorf("Invitation was sent but its ID existed before sending; check before applying again.")
+		return fmt.Errorf("Invitation was sent but its ID existed before sending; %s", inviteResourceReconcile)
 	}
 	for _, w := range inv.workspaces {
 		for _, i := range *w.Invites {
 			if strings.EqualFold(i.Email, m.Email.ValueString()) && i.ID != id {
-				return fmt.Errorf("Invitation was sent but workspace identities disagree; check before applying again.")
+				return fmt.Errorf("Invitation was sent but workspace identities disagree; %s", inviteResourceReconcile)
 			}
 		}
 	}
 	i, actual, err := inv.pending(id)
 	if err != nil || !inviteResourceSameIDs(ids, actual) {
-		return fmt.Errorf("Invitation was sent but its workspace set cannot be verified; check before applying again.")
+		return fmt.Errorf("Invitation was sent but its workspace set cannot be verified; %s", inviteResourceReconcile)
 	}
 	m.ID = types.StringValue(i.ID)
 	return nil
@@ -461,18 +463,45 @@ func (r *inviteResource) Update(ctx context.Context, req resource.UpdateRequest,
 		}
 		return
 	}
-	err = r.client.Do(ctx, tally.Request{Operation: tally.DeleteInvite, ExpectedStatus: 204, IDs: map[string]string{"organizationId": prior.OrganizationID.ValueString(), "inviteId": prior.ID.ValueString()}}, nil)
+	err = r.cancelInvite(ctx, prior.OrganizationID.ValueString(), prior.ID.ValueString())
 	if err == nil {
 		err = r.create(ctx, &m)
 		if err != nil {
 			err = fmt.Errorf("The previous invitation was cancelled. %w", err)
 		}
+	} else {
+		err = fmt.Errorf("Check the invitation with the tally_invites data source before applying again; if it was cancelled, run terraform state rm first. %w", err)
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to replace invitation", err.Error())
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+}
+
+// cancelInvite cancels once and reads again to confirm that the invitation is gone.
+func (r *inviteResource) cancelInvite(ctx context.Context, org, id string) error {
+	if err := r.client.Do(ctx, tally.Request{Operation: tally.DeleteInvite, ExpectedStatus: 204, IDs: map[string]string{"organizationId": org, "inviteId": id}}, nil); err != nil {
+		return err
+	}
+	inv, err := r.inventory(ctx, org)
+	if err != nil {
+		return err
+	}
+	unconfirmed := fmt.Errorf("Invitation cancellation cannot be confirmed.")
+	for _, i := range inv.invites {
+		if i.ID == id {
+			return unconfirmed
+		}
+	}
+	for _, w := range inv.workspaces {
+		for _, i := range *w.Invites {
+			if i.ID == id {
+				return unconfirmed
+			}
+		}
+	}
+	return nil
 }
 func (r *inviteResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	ctx, cancel := tally.OperationContext(ctx)
@@ -491,31 +520,7 @@ func (r *inviteResource) Delete(ctx context.Context, req resource.DeleteRequest,
 		_, _, err = inv.pending(m.ID.ValueString())
 	}
 	if err == nil {
-		err = r.client.Do(ctx, tally.Request{Operation: tally.DeleteInvite, ExpectedStatus: 204, IDs: map[string]string{"organizationId": m.OrganizationID.ValueString(), "inviteId": m.ID.ValueString()}}, nil)
-	}
-	if err == nil {
-		inv, err = r.inventory(ctx, m.OrganizationID.ValueString())
-		if err == nil {
-			for _, i := range inv.invites {
-				if i.ID == m.ID.ValueString() {
-					err = fmt.Errorf("Invitation cancellation cannot be confirmed.")
-					break
-				}
-			}
-		}
-		if err == nil {
-			for _, w := range inv.workspaces {
-				for _, i := range *w.Invites {
-					if !inviteResourceIDPattern.MatchString(i.ID) || i.Email == "" || i.ID == m.ID.ValueString() {
-						err = fmt.Errorf("Invitation cancellation cannot be confirmed.")
-						break
-					}
-				}
-				if err != nil {
-					break
-				}
-			}
-		}
+		err = r.cancelInvite(ctx, m.OrganizationID.ValueString(), m.ID.ValueString())
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to cancel invitation", "Check the invitation before retrying. If cancellation succeeded, remove its configuration and use terraform state rm before the next apply. "+err.Error())

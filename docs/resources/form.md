@@ -19,7 +19,7 @@ resource "tally_form" "example" {
 }
 ```
 
-The title in `blocks_json` supplies the name. A new form defaults to DRAFT. `folder_id` and `template_id` are creation-only. `settings_json` must not contain a password. Set `password_version` with `password_wo`; change the version and provide `password_wo` or `password_clear_wo` to change it. Updating settings on a password-protected form also requires a changed version and the password or clear flag. A removed settings key is no longer managed.
+The title in `blocks_json` supplies the name. A name changed outside Terraform appears as a difference while `blocks_json` is configured. In configured blocks, `showBlocks`, `hideBlocks`, `requireAnswer`, and a page UUID in `jumpToPage` must refer to blocks in the same value. A new form defaults to DRAFT. `folder_id` and `template_id` are creation-only. `settings_json` must not contain a password. Set `password_version` with `password_wo`; change the version and provide `password_wo` or `password_clear_wo` to change it. Updating settings on a password-protected form also requires a changed version and the password or clear flag. A removed settings key is no longer managed.
 
 ## Attributes
 

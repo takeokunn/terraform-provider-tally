@@ -103,10 +103,16 @@ func formResourceTestUpdateMatrix(t *testing.T) {
 						}
 					}
 				}
+				writesSettings, writesQuestion := mask&1 != 0, mask&8 != 0
+				list := lists[(variant/2)%len(lists)]
+				wantError := (writesQuestion && (list != "normal" || api.fault == "get-questions" || api.fault == "wrong-id")) ||
+					api.fault == "reject" || api.fault == "lost-response" || api.fault == "get-form" ||
+					(writesSettings && (passwordMode != "null" || api.settingsMode == "ignore" || api.settingsMode == "replace" || api.nullMode != "store")) ||
+					(!writesSettings && mask&6 != 0 && api.settingsMode == "drop-omitted")
+				if got := formResourceTestHasErrors(result.Diagnostics); got != wantError {
+					t.Fatalf("update error = %v, want %v: %v", got, wantError, formResourceTestDiagnosticText(result.Diagnostics))
+				}
 				if formResourceTestHasErrors(result.Diagnostics) {
-					if variant == 0 {
-						t.Fatalf("baseline update failed: %v", result.Diagnostics)
-					}
 					if api.fault == "reject" && len(counts) > 1 {
 						t.Fatal("writes continued after rejection")
 					}

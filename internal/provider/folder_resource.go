@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -31,7 +33,7 @@ func (r *folderResource) Metadata(_ context.Context, req resource.MetadataReques
 func (r *folderResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
 		"id":           schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-		"workspace_id": schema.StringAttribute{Required: true}, "name": schema.StringAttribute{Required: true}, "parent_id": schema.StringAttribute{Optional: true}, "allow_children_move": schema.BoolAttribute{Optional: true},
+		"workspace_id": schema.StringAttribute{Required: true}, "name": schema.StringAttribute{Required: true}, "parent_id": schema.StringAttribute{Optional: true}, "allow_children_move": schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Permit a move that may affect descendant folders or forms. It is read at apply time and never stored in state."},
 	}}
 }
 func (r *folderResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -46,7 +48,7 @@ func (r *folderResource) Configure(_ context.Context, req resource.ConfigureRequ
 	r.client = c
 }
 func folderResourceValid(m folderResourceModel, requireID bool) bool {
-	return workspaceResourceValidID(m.WorkspaceID.ValueString()) && !m.WorkspaceID.IsUnknown() && workspaceResourceValidName(m.Name) && (!requireID || workspaceResourceValidID(m.ID.ValueString())) && !m.ParentID.IsUnknown() && (m.ParentID.IsNull() || workspaceResourceValidID(m.ParentID.ValueString())) && !m.AllowChildrenMove.IsUnknown()
+	return workspaceResourceValidID(m.WorkspaceID.ValueString()) && !m.WorkspaceID.IsUnknown() && workspaceResourceValidName(m.Name) && (!requireID || workspaceResourceValidID(m.ID.ValueString())) && !m.ParentID.IsUnknown() && (m.ParentID.IsNull() || workspaceResourceValidID(m.ParentID.ValueString()))
 }
 func folderResourceFind(folders []workspaceResourceFolder, id string) (workspaceResourceFolder, error) {
 	for _, f := range folders {
@@ -54,7 +56,40 @@ func folderResourceFind(folders []workspaceResourceFolder, id string) (workspace
 			return f, nil
 		}
 	}
-	return workspaceResourceFolder{}, fmt.Errorf("folder was not found in the verified workspace list")
+	return workspaceResourceFolder{}, errFolderResourceAbsent
+}
+
+var errFolderResourceAbsent = errors.New("folder was not found in the verified workspace list")
+
+// folderResourceLocate also searches other workspaces, because moving a parent folder moves its descendants.
+// Failing to find the folder is never proof that it was deleted.
+func folderResourceLocate(ctx context.Context, c *tally.Client, workspace, id string) (workspaceResourceFolder, []workspaceResourceFolder, error) {
+	f, fs, err := folderResourceRead(ctx, c, workspace, id)
+	if !errors.Is(err, errFolderResourceAbsent) && !workspaceResourceNotFound(err) {
+		return f, fs, err
+	}
+	items, listErr := c.List(ctx, tally.Request{Operation: tally.ListWorkspaces})
+	if listErr != nil {
+		return f, nil, listErr
+	}
+	for _, raw := range items {
+		var other workspaceResourceObject
+		if json.Unmarshal(raw, &other) != nil || !workspaceResourceValidID(other.ID) {
+			return f, nil, fmt.Errorf("invalid workspace list")
+		}
+		if other.ID == workspace {
+			continue
+		}
+		candidates, candidateErr := workspaceResourceFolders(ctx, c, other.ID)
+		if candidateErr != nil {
+			err = candidateErr
+			continue
+		}
+		if found, findErr := folderResourceFind(candidates, id); findErr == nil {
+			return found, candidates, nil
+		}
+	}
+	return f, nil, err
 }
 func folderResourceRead(ctx context.Context, c *tally.Client, workspace, id string) (workspaceResourceFolder, []workspaceResourceFolder, error) {
 	if _, err := workspaceResourceGet(ctx, c, workspace); err != nil {
@@ -140,7 +175,7 @@ func (r *folderResource) Create(ctx context.Context, req resource.CreateRequest,
 	var f workspaceResourceFolder
 	err = r.client.Do(ctx, tally.Request{Operation: tally.CreateFolder, IDs: map[string]string{"workspaceId": wid}, Body: body}, &f)
 	if err != nil || !workspaceResourceValidID(f.ID) {
-		resp.Diagnostics.AddError("Unable to create folder", workspaceResourceError(err))
+		resp.Diagnostics.AddError("Unable to create folder", workspaceResourceError(err)+" The creation outcome is unknown. List the folders of the workspace and import an existing one as workspace_id/folder_id before applying again.")
 		return
 	}
 	m.ID = types.StringValue(f.ID)
@@ -150,7 +185,7 @@ func (r *folderResource) Create(ctx context.Context, req resource.CreateRequest,
 	}
 	f, _, err = folderResourceRead(ctx, r.client, wid, f.ID)
 	if err != nil || !folderResourceMatches(m, f) {
-		resp.Diagnostics.AddError("Unable to verify created folder", workspaceResourceError(err))
+		resp.Diagnostics.AddError("Unable to verify created folder", workspaceResourceError(err)+" Check the folder ID in Terraform state against Tally. If the folder should remain managed, run terraform untaint before applying again.")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
@@ -165,7 +200,14 @@ func (r *folderResource) Read(ctx context.Context, req resource.ReadRequest, res
 		resp.Diagnostics.AddError("Invalid folder identity", "Valid workspace and folder IDs are required.")
 		return
 	}
-	f, _, err := folderResourceRead(ctx, r.client, m.WorkspaceID.ValueString(), m.ID.ValueString())
+	ctx, cancel := tally.OperationContext(ctx)
+	defer cancel()
+	read := folderResourceLocate
+	if m.Name.IsNull() {
+		// An import must name the workspace that holds the folder.
+		read = folderResourceRead
+	}
+	f, _, err := read(ctx, r.client, m.WorkspaceID.ValueString(), m.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to read folder", workspaceResourceError(err))
 		return
@@ -177,6 +219,8 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 	var m, old folderResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &m)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
+	var allow types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("allow_children_move"), &allow)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -187,13 +231,17 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	id, src, dst := m.ID.ValueString(), old.WorkspaceID.ValueString(), m.WorkspaceID.ValueString()
-	f, fs, err := folderResourceRead(ctx, r.client, src, id)
+	f, fs, err := folderResourceLocate(ctx, r.client, src, id)
+	if err == nil && f.WorkspaceID != src && f.WorkspaceID != dst {
+		err = fmt.Errorf("folder moved to another workspace since refresh")
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to verify folder", workspaceResourceError(err))
 		return
 	}
+	src = f.WorkspaceID
 	moving := src != dst || (f.ParentID == nil) != m.ParentID.IsNull() || (f.ParentID != nil && !m.ParentID.IsNull() && *f.ParentID != m.ParentID.ValueString())
-	if moving && (m.AllowChildrenMove.IsNull() || !m.AllowChildrenMove.ValueBool()) {
+	if moving && !allow.ValueBool() {
 		children := 0
 		visited := map[string]bool{id: true}
 		queue := []string{id}
@@ -289,6 +337,10 @@ func (r *folderResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	}
 	if err = r.client.Do(ctx, tally.Request{Operation: tally.DeleteFolder, IDs: map[string]string{"workspaceId": wid, "id": id}}, nil); err != nil {
 		resp.Diagnostics.AddError("Unable to delete folder", workspaceResourceError(err))
+		return
+	}
+	if _, _, err = folderResourceRead(ctx, r.client, wid, id); !errors.Is(err, errFolderResourceAbsent) {
+		resp.Diagnostics.AddError("Unable to confirm folder deletion", "The folder is still listed or cannot be checked after deletion. Inspect the folder before retrying.")
 	}
 }
 func (r *folderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

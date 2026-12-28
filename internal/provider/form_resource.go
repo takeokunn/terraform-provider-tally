@@ -125,6 +125,7 @@ func formResourceBlocks(s string) ([]any, *string, error) {
 		}
 		groups[strings.ToLower(block["uuid"].(string))] = strings.ToLower(group)
 	}
+	fields := formResourceFieldGroups(blocks, groups)
 	stack := append([]any(nil), blocks...)
 	identities := map[string]bool{}
 	for len(stack) > 0 {
@@ -145,7 +146,7 @@ func formResourceBlocks(s string) ([]any, *string, error) {
 			if raw, ok := item["blockGroupUuid"]; ok {
 				ref, ok := raw.(string)
 				id, idOK := item["uuid"].(string)
-				if !ok || !idOK || (ref == "utility::today()" && id != ref) || (ref != "utility::today()" && (!seen[strings.ToLower(id)] || groups[strings.ToLower(id)] != strings.ToLower(ref))) {
+				if !ok || !idOK || (ref == "utility::today()" && id != ref) || (ref != "utility::today()" && (fields[strings.ToLower(id)] == "" || fields[strings.ToLower(id)] != strings.ToLower(ref))) {
 					return nil, nil, errors.New("field UUID and block group UUID must refer to the same known block group")
 				}
 			}
@@ -165,6 +166,75 @@ func formResourceBlocks(s string) ([]any, *string, error) {
 		}
 	}
 	return blocks, title, nil
+}
+
+// formResourceFieldGroups maps every referenceable field to its block group,
+// including the fields that hidden and calculated field blocks define in their payload.
+func formResourceFieldGroups(blocks []any, groups map[string]string) map[string]string {
+	fields := make(map[string]string, len(groups))
+	for id, group := range groups {
+		fields[id] = group
+	}
+	keys := map[string]string{"HIDDEN_FIELDS": "hiddenFields", "CALCULATED_FIELDS": "calculatedFields"}
+	for _, value := range blocks {
+		block := value.(map[string]any)
+		kind, _ := block["type"].(string)
+		payload, _ := block["payload"].(map[string]any)
+		defined, _ := payload[keys[kind]].([]any)
+		for _, item := range defined {
+			field, _ := item.(map[string]any)
+			if id, ok := field["uuid"].(string); ok {
+				fields[strings.ToLower(id)] = groups[strings.ToLower(block["uuid"].(string))]
+			}
+		}
+	}
+	return fields
+}
+
+// formResourceActionTargets checks the blocks and pages that conditional actions point at.
+// It applies to configured blocks only, so an existing form with a stale target stays manageable.
+func formResourceActionTargets(blocks []any) error {
+	known, pages := map[string]bool{}, map[string]bool{}
+	for _, value := range blocks {
+		block := value.(map[string]any)
+		id, _ := block["uuid"].(string)
+		known[strings.ToLower(id)] = true
+		if block["type"] == "PAGE_BREAK" {
+			group, _ := block["groupUuid"].(string)
+			pages[strings.ToLower(id)], pages[strings.ToLower(group)] = true, true
+		}
+	}
+	isBlock := func(v any) bool {
+		id, ok := v.(string)
+		return ok && known[strings.ToLower(id)]
+	}
+	for _, value := range blocks {
+		block := value.(map[string]any)
+		if block["type"] != "CONDITIONAL_LOGIC" {
+			continue
+		}
+		payload, _ := block["payload"].(map[string]any)
+		actions, _ := payload["actions"].([]any)
+		for _, item := range actions {
+			action, _ := item.(map[string]any)
+			target, _ := action["payload"].(map[string]any)
+			for _, key := range []string{"showBlocks", "hideBlocks"} {
+				list, _ := target[key].([]any)
+				for _, id := range list {
+					if !isBlock(id) {
+						return errors.New(key + " must refer to blocks in blocks_json")
+					}
+				}
+			}
+			if id := target["requireAnswer"]; id != nil && !isBlock(id) {
+				return errors.New("requireAnswer must refer to a block in blocks_json")
+			}
+			if page, ok := target["jumpToPage"].(string); ok && formResourceUUID.MatchString(page) && !pages[strings.ToLower(page)] {
+				return errors.New("jumpToPage must refer to a PAGE_BREAK block in blocks_json")
+			}
+		}
+	}
+	return nil
 }
 func formResourceSettings(s string) (map[string]any, error) {
 	var v map[string]any
@@ -312,9 +382,10 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 			plan.Blocks = formResourceJSONValue{StringValue: types.StringUnknown()}
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("blocks_json"), plan.Blocks)...)
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("name"), types.StringUnknown())...)
-		} else if plan.Blocks.IsUnknown() {
+		} else if plan.Blocks.IsUnknown() && plan.Status.Equal(old.Status) && !formResourceChanged(old.Settings, plan.Settings) && plan.PasswordVersion.Equal(old.PasswordVersion) {
 			plan.Blocks = old.Blocks
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("blocks_json"), plan.Blocks)...)
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("name"), old.Name)...)
 		}
 	}
 	if hasPrior && !config.Blocks.IsNull() && !config.Blocks.IsUnknown() && !plan.Blocks.IsUnknown() && len(writes) > 0 && formResourceChanged(old.Blocks, plan.Blocks) {
@@ -341,13 +412,20 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 			return
 		}
 	}
-	if !plan.WorkspaceID.IsUnknown() && !plan.FolderID.IsUnknown() && !plan.TemplateID.IsUnknown() && !plan.Status.IsUnknown() && !plan.Blocks.IsUnknown() && !plan.Settings.IsUnknown() {
-		_, title, err := formResourceBody(plan)
+	checked := plan
+	if hasPrior && config.Blocks.IsNull() && checked.Blocks.IsUnknown() {
+		checked.Blocks = old.Blocks
+	}
+	if !checked.WorkspaceID.IsUnknown() && !checked.FolderID.IsUnknown() && !checked.TemplateID.IsUnknown() && !checked.Status.IsUnknown() && !checked.Blocks.IsUnknown() && !checked.Settings.IsUnknown() {
+		body, title, err := formResourceBody(checked)
+		if err == nil && !config.Blocks.IsNull() && (!hasPrior || formResourceChanged(old.Blocks, plan.Blocks)) {
+			err = formResourceActionTargets(body["blocks"].([]any))
+		}
 		if err != nil {
 			resp.Diagnostics.AddError("Invalid form", err.Error())
 			return
 		}
-		if title != nil {
+		if title != nil && !config.Blocks.IsNull() {
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("name"), types.StringValue(*title))...)
 		}
 	}
@@ -486,9 +564,9 @@ func (r *formResource) fetch(ctx context.Context, id string) (formResourceAPI, e
 	if result.ID != id || !formResourceIdentifier.MatchString(result.WorkspaceID) || result.Name == nil || (result.Status != "DRAFT" && result.Status != "BLANK" && result.Status != "PUBLISHED") || len(result.Blocks) == 0 {
 		return result, errors.New("form response is incomplete or has a different ID")
 	}
-	blocks, title, err := formResourceBlocks(string(result.Blocks))
-	if err != nil || (title != nil && *title != *result.Name) || !tally.ValidateRequestBody(tally.CreateForm, map[string]any{"workspaceId": result.WorkspaceID, "status": result.Status, "blocks": blocks}) {
-		return result, errors.New("form blocks or title could not be verified")
+	blocks, _, err := formResourceBlocks(string(result.Blocks))
+	if err != nil || !tally.ValidateRequestBody(tally.CreateForm, map[string]any{"workspaceId": result.WorkspaceID, "status": result.Status, "blocks": blocks}) {
+		return result, errors.New("form blocks could not be verified")
 	}
 	return result, nil
 }
@@ -607,6 +685,10 @@ func (r *formResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 	if err := r.client.Do(ctx, tally.Request{Operation: tally.DeleteForm, IDs: map[string]string{"formId": m.ID.ValueString()}}, nil); err != nil {
 		resp.Diagnostics.AddError("Delete form failed", err.Error()+". Inspect the form before retrying; the deletion may have been applied.")
+		return
+	}
+	if _, err := r.fetch(ctx, m.ID.ValueString()); !formResourceNotFound(err) {
+		resp.Diagnostics.AddError("Unable to confirm form deletion", "The form is still readable or cannot be checked after deletion. Inspect the form before retrying.")
 	}
 }
 func (r *formResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

@@ -39,7 +39,7 @@ func (c *Client) ListWithMetadata(ctx context.Context, req Request) ([]json.RawM
 }
 
 func (c *Client) list(ctx context.Context, req Request, first *json.RawMessage) ([]json.RawMessage, error) {
-	if req.Query.Get("page") != "" || req.Query.Get("afterId") != "" {
+	if req.Query.Get("page") != "" {
 		return nil, &Error{Kind: Invalid}
 	}
 	switch req.Operation {
@@ -115,7 +115,8 @@ func (c *Client) list(ctx context.Context, req Request, first *json.RawMessage) 
 			return nil, &Error{Kind: Malformed}
 		}
 		if !*p.HasMore {
-			if len(items) != initialTotal {
+			// The total counts submissions that the afterId cursor skips.
+			if req.Query.Get("afterId") == "" && len(items) != initialTotal {
 				return nil, &Error{Kind: Malformed}
 			}
 			return items, nil

@@ -369,7 +369,7 @@ def run_cli(tf, work, binary):
         data_sources(tf, work, api, url, binary)
         workspace = lambda name: f'resource "tally_workspace" "example" {{\n  name = "{name}"\n}}\n'
         lifecycle(tf, work, api, url, binary, "workspace", workspace("Before"), [workspace("After")], "ws1", [("name", lambda: api.workspace.update(name="Drifted"))])
-        folder = lambda name: f'resource "tally_folder" "example" {{\n  workspace_id = "work1"\n  name = "{name}"\n}}\n'
+        folder = lambda name: f'resource "tally_folder" "example" {{\n  workspace_id = "work1"\n  name = "{name}"\n  allow_children_move = true\n}}\n'
         lifecycle(tf, work, api, url, binary, "folder", folder("Before"), [folder("After")], "work1/folder1", [("name", lambda: api.folder.update(name="Drifted"))])
         lifecycle(tf, work, api, url, binary, "form", form_config(), [form_config("PUBLISHED"), form_config("PUBLISHED", True), form_config("PUBLISHED", True, True), form_config("PUBLISHED", True, True, True)], "form1")
         seed_form(api)

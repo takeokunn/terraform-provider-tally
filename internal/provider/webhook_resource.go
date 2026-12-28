@@ -414,7 +414,7 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	var result webhookResourceRemote
 	err = r.client.Do(ctx, tally.Request{Operation: tally.CreateWebhook, ExpectedStatus: 201, Body: body}, &result)
 	if err != nil || !webhookResourceIDPattern.MatchString(result.ID) {
-		resp.Diagnostics.AddError("Webhook creation outcome unknown", "Check the service before applying again; import an existing webhook if necessary.")
+		resp.Diagnostics.AddError("Webhook creation outcome unknown", "List webhooks with the tally_webhooks data source and import an existing one as form_id/webhook_id before applying again.")
 		return
 	}
 	m.ID = types.StringValue(result.ID)
@@ -425,7 +425,7 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	item, err := r.lookup(ctx, m)
 	if err != nil || !webhookResourceMatches(m, item) {
-		resp.Diagnostics.AddError("Unable to verify webhook creation", "The webhook ID is retained. Check its configuration before applying again.")
+		resp.Diagnostics.AddError("Unable to verify webhook creation", "The webhook ID is retained. Check its configuration in Tally. If the webhook should remain managed, run terraform untaint before applying again.")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)

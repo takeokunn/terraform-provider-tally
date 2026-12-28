@@ -107,6 +107,9 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("Invalid form", err.Error())
 		return
 	}
+	if !blocksConfigured {
+		title = nil
+	}
 	blocksChanged := blocksConfigured && formResourceChanged(old.Blocks, plan.Blocks)
 	statusChanged := !old.Status.Equal(plan.Status)
 	questionChanges := formResourceChangedQuestionIDs(priorQuestions, targetQuestions)
@@ -310,7 +313,7 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if len(missing) > 0 {
 		resp.Diagnostics.AddWarning("Questions no longer available", "The following question IDs were removed from state: "+strings.Join(missing, ", "))
 	}
-	mismatch := len(badUnmanaged) > 0 || observed.Status != plan.Status.ValueString() || (blocksConfigured && !formResourceJSONEqual(string(observed.Blocks), plan.Blocks.ValueString())) || (title != nil && blocksConfigured && *observed.Name != *title) || !formResourceSettingsMatch(plan.Settings, observed.Settings) || len(missing) > 0
+	mismatch := len(badUnmanaged) > 0 || observed.Status != plan.Status.ValueString() || (blocksConfigured && !formResourceJSONEqual(string(observed.Blocks), plan.Blocks.ValueString())) || (title != nil && *observed.Name != *title) || !formResourceSettingsMatch(plan.Settings, observed.Settings) || len(missing) > 0
 	for id, wanted := range targetQuestions {
 		q, ok := afterQuestions[id]
 		if !ok || q.IsDeleted || q.Title == nil || *q.Title != wanted {
