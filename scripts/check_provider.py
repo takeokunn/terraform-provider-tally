@@ -583,6 +583,38 @@ def resource_failures(tf, work, name, mode, binary):
             api.fault = None
             report("refresh, " + label, not writes(start) and managed()[0] == known, start, f"{planned(first)} {summary(first)}", f"state={managed()}")
 
+        def replaced(label, fault):
+            # A null subscriber reads as an external change, so Terraform replaces the webhook.
+            established()
+            start = len(api.requests)
+            api.fault = fault
+            first = apply()
+            api.fault = None
+            kept = planned(first) == "must be replaced" and [line.split()[0] for line in writes(start)] == ["DELETE", "POST"]
+            report("refresh, " + label, kept, start, f"{planned(first)} {summary(first)}", f"state={managed()}")
+
+        def accepted(label, status, body, listed):
+            # Only 204 confirms a sent invitation; another success status leaves the outcome unknown.
+            start = reset()
+
+            def fault(method, path, actual, result):
+                if method == "POST":
+                    return status, body
+                return (actual, result) if listed else hide_invite(method, path, actual, result)
+
+            def diagnostic(result):
+                return " ".join(result.stderr.decode().split())
+
+            api.fault = after("POST", fault)
+            first = apply()
+            state = managed()
+            once = writes(start) == ["POST /organizations/org1/invites"]
+            second = apply()
+            api.fault = None
+            sends = 1 if listed else 2
+            kept = first.returncode == 1 and once and state == (None, None) and second.returncode == 1 and writes(start) == ["POST /organizations/org1/invites"] * sends and managed() == (None, None)
+            report("create, " + label, kept, start, summary(first), f"state={state}", f"first={diagnostic(first)}", f"next apply {summary(second)}", f"second={diagnostic(second)}", f"state={managed()}")
+
         def unknown(label, fault):
             start = reset()
             api.fault = fault
@@ -685,8 +717,9 @@ def resource_failures(tf, work, name, mode, binary):
                 if name != "workspace":
                     creation(label, fault, identified=path != "/organizations/org1/invites")
                 update(label, fault)
-                # A null subscriber is a valid value, so a refresh reports it as an external change.
-                if (field, mode) != ("externalSubscriber", "null"):
+                if (field, mode) == ("externalSubscriber", "null"):
+                    replaced(label, fault)
+                else:
                     refresh(label, fault)
         if mode == "null":
             if name != "invite":
@@ -694,6 +727,9 @@ def resource_failures(tf, work, name, mode, binary):
             else:
                 lost_unlisted("response lost, absent from both lists")
                 replaced_unlisted("absent from both lists, create_before_destroy, refresh=false")
+                for status, body in ((200, {}), (202, None)):
+                    accepted(f"response status {status}", status, body, True)
+                    accepted(f"response status {status}, absent from both lists", status, body, False)
         if name == "form":
             start = reset()
             write_config(directory, form_config(password=True))
