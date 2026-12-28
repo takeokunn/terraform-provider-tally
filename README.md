@@ -20,6 +20,6 @@ provider "tally" {}
 The API has a nominal limit of 100 requests per minute. Avoid concurrent changes to the same objects.
 See [the provider guide](docs/index.md) for recovery and usage notes.
 
-Run `nix run .#check-provider` from the repository root to check the provider with Terraform 1.11.0 and 1.15.9, a local mock API, and an unsigned release preview. The check requires Git, Go dependencies, and the pinned Terraform downloads. It fails if a required check does not pass.
+Run `nix run .#check-provider` from the repository root to check the provider with Terraform 1.11.0 and 1.15.9, a local mock API, and a release preview signed with a throwaway GPG key. The check requires Git, Go dependencies, and the pinned Terraform downloads. It fails if a required check does not pass.
 
 MPL-2.0 was selected as the project license on 2026-12-28.

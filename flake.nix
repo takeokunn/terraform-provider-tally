@@ -71,11 +71,11 @@
           '';
           checkProvider = pkgs.writeShellApplication {
             name = "check-provider";
-            runtimeInputs = with pkgs; [ python3 go git coreutils ];
+            runtimeInputs = with pkgs; [ bash python3 go git coreutils gawk gnugrep gnupg jq ];
             text = ''
               export TALLY_TERRAFORM_111=${terraformVersion "1.11.0"}/bin/terraform
               export TALLY_TERRAFORM_115=${terraformVersion "1.15.9"}/bin/terraform
-              exec python3 ./scripts/check_provider.py
+              exec python3 -B ./scripts/check_provider.py
             '';
           };
           verify = pkgs.writeShellApplication {

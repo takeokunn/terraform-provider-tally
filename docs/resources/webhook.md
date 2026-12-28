@@ -24,15 +24,15 @@ New webhooks must be enabled. The URL is stored in state and must not contain cr
 | `id` | string | computed |
 | `form_id` | string | required |
 | `url` | string | required |
-| `event_types` | set | required |
+| `event_types` | set(string) | required |
 | `enabled` | bool | required |
 | `external_subscriber` | string | optional |
 | `signing_secret_wo` | string | optional, write-only |
 | `signing_secret_clear_wo` | bool | optional, write-only |
-| `signing_secret_version` | int64 | optional |
-| `headers_wo` | map | optional, write-only |
+| `signing_secret_version` | number | optional |
+| `headers_wo` | map(string) | optional, write-only |
 | `headers_clear_wo` | bool | optional, write-only |
-| `headers_version` | int64 | optional |
+| `headers_version` | number | optional |
 
 ## Import
 

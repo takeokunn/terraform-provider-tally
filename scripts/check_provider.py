@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,11 @@ from check_provider_mock import MockAPI
 ROOT = Path.cwd()
 KEY = "tally-check-api-key-4e42f9"
 SECRET = "tally-check-write-only-8b71c3"
-MARKERS = (KEY, SECRET)
+HEADER = "tally-check-header-value-2d95a0"
+PASSWORD = "tally-check-form-password-c614fe"
+PASSPHRASE = "tally-check-throwaway-passphrase"
+WRITE_ONLY = {"signing_secret": SECRET, "header_value": HEADER, "form_password": PASSWORD}
+MARKERS = (KEY, *WRITE_ONLY.values())
 VERSION = "0.0.1"
 GORELEASER_VERSION = "v2.12.7"
 RESOURCES = {"workspace", "folder", "form", "webhook", "invite"}
@@ -46,8 +51,8 @@ def no_secrets(data, where):
         require(marker.encode() not in data, f"secret appeared in {where}")
 
 
-def run(args, cwd, env, allowed=(0,)):
-    result = subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1200)
+def run(args, cwd, env, allowed=(0,), stdin=b""):
+    result = subprocess.run(args, cwd=cwd, env=env, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1200)
     no_secrets(result.stdout, "command output")
     no_secrets(result.stderr, "command error output")
     if result.returncode not in allowed:
@@ -78,14 +83,61 @@ def binaries(work, env):
     return test_binary
 
 
-def preview(work, env):
+def verify_release(tmp, dist, terraform_path, env, public_key, fingerprint):
+    release = f"https://github.com/takeokunn/terraform-provider-tally/releases/download/v{VERSION}"
+    registry = f"https://registry.terraform.io/v1/providers/takeokunn/tally/{VERSION}/download"
+    name = f"terraform-provider-tally_{VERSION}"
+    assets = {f"{release}/{path.name}": str(path) for path in dist.iterdir() if path.is_file()}
+    assets[f"{release}/{name}_manifest.json"] = str(ROOT / "terraform-registry-manifest.json")
+    mirror = tmp / "mirror"
+    packed = mirror / "registry.terraform.io" / "takeokunn" / "tally"
+    packed.mkdir(parents=True)
+    for osname in ("linux", "darwin"):
+        for arch in ("amd64", "arm64"):
+            archive = dist / f"{name}_{osname}_{arch}.zip"
+            shutil.copy2(archive, packed / archive.name)
+            document = tmp / f"registry_{osname}_{arch}.json"
+            document.write_text(json.dumps({"os": osname, "arch": arch, "filename": archive.name, "shasum": hashlib.sha256(archive.read_bytes()).hexdigest(), "download_url": f"{release}/{archive.name}", "shasums_url": f"{release}/{name}_SHA256SUMS", "shasums_signature_url": f"{release}/{name}_SHA256SUMS.sig", "protocols": ["6.0"], "signing_keys": {"gpg_public_keys": [{"ascii_armor": public_key.read_text()}]}}))
+            assets[f"{registry}/{osname}/{arch}"] = str(document)
+    tools = tmp / "bin"
+    tools.mkdir()
+    config = tmp / "terraformrc"
+    config.write_text('provider_installation {\n  filesystem_mirror {\n    path = ' + json.dumps(str(mirror)) + '\n    include = ["registry.terraform.io/takeokunn/tally"]\n  }\n}\n')
+    curl = f"#!{sys.executable} -IB\nimport shutil, sys\n_, url, _, output = sys.argv[1:]\nshutil.copyfile({assets!r}[url], output)\n"
+    terraform_shim = f"#!/bin/sh\nTF_CLI_CONFIG_FILE={shlex.quote(str(config))} exec {shlex.quote(terraform_path)} \"$@\"\n"
+    for tool, content in (("curl", curl), ("terraform", terraform_shim)):
+        (tools / tool).write_text(content)
+        (tools / tool).chmod(0o700)
+    run(["bash", str(ROOT / "scripts/verify-release.sh"), VERSION], ROOT, {**env, "PATH": f"{tools}{os.pathsep}{env['PATH']}", "TMPDIR": str(tmp), "TALLY_RELEASE_PUBLIC_KEY": str(public_key), "TALLY_RELEASE_FINGERPRINT": fingerprint})
+
+
+def signed_release(dist, config, terraform_path, env):
+    with tempfile.TemporaryDirectory(prefix="tg-", dir="/tmp") as directory:
+        tmp = Path(directory)
+        keyring = tmp / "gnupg"
+        keyring.mkdir(mode=0o700)
+        gpg_env = {**env, "GNUPGHOME": str(keyring)}
+        gpg = ["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase-fd", "0"]
+        try:
+            run([*gpg, "--quick-generate-key", "tally-check <check@example.invalid>", "rsa3072", "sign", "never"], ROOT, gpg_env, stdin=PASSPHRASE.encode())
+            listing = run(["gpg", "--batch", "--with-colons", "--list-secret-keys"], ROOT, gpg_env).stdout.decode()
+            fingerprint = next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:"))
+            public_key = tmp / "public.asc"
+            public_key.write_bytes(run(["gpg", "--batch", "--armor", "--export", fingerprint], ROOT, gpg_env).stdout)
+            run([str(Path(env["GOBIN"]) / "goreleaser"), "release", "--snapshot", "--config", str(config)], ROOT, {**gpg_env, "GPG_PASSPHRASE": PASSPHRASE})
+            verify_release(tmp, dist, terraform_path, env, public_key, fingerprint)
+        finally:
+            run(["gpgconf", "--kill", "all"], ROOT, gpg_env)
+
+
+def preview(work, env, terraform_path):
     dist = work / "distribution"
     config = work / "goreleaser.yml"
-    config.write_text("dist: " + json.dumps(str(dist)) + "\n" + (ROOT / ".goreleaser.yml").read_text())
+    config.write_text("dist: " + json.dumps(str(dist)) + "\nsnapshot:\n  version_template: " + VERSION + "\n" + (ROOT / ".goreleaser.yml").read_text())
     version_pin = "github.com/goreleaser/goreleaser/v2@" + GORELEASER_VERSION
     require(version_pin in (ROOT / ".github/workflows/release.yml").read_text(), "release and preview GoReleaser versions differ")
     run(["go", "install", version_pin], ROOT, env)
-    run([str(Path(env["GOBIN"]) / "goreleaser"), "release", "--snapshot", "--skip=sign", "--config", str(config)], ROOT, env)
+    signed_release(dist, config, terraform_path, env)
     archives = list(dist.glob("terraform-provider-tally_*_*.zip"))
     require(len(archives) == 4, f"expected four release archives, got {len(archives)}")
     platforms = set()
@@ -118,6 +170,26 @@ def preview(work, env):
     require(json.loads(manifest) == {"version": 1, "metadata": {"protocol_versions": ["6.0"]}}, "manifest mismatch")
 
 
+def type_name(kind):
+    if isinstance(kind, str):
+        return kind
+    constructor, element = kind
+    return constructor if constructor == "object" else f"{constructor}({type_name(element)})"
+
+
+def object_fields(kind):
+    if isinstance(kind, str):
+        return {}
+    constructor, element = kind
+    return element if constructor == "object" else object_fields(element)
+
+
+def expected_rows(name, kind, mode):
+    yield name, [type_name(kind), mode]
+    for child, child_kind in object_fields(kind).items():
+        yield from expected_rows(f"{name}.{child}", child_kind, "computed")
+
+
 def document_schema(schema):
     for schema_key, folder, expected in (("resource_schemas", "resources", RESOURCES), ("data_source_schemas", "data-sources", DATA_SOURCES)):
         actual = schema[schema_key]
@@ -126,20 +198,20 @@ def document_schema(schema):
         require(files == expected, f"{folder} document set mismatch")
         for name in expected:
             text = (ROOT / "docs" / folder / f"{name}.md").read_text()
-            rows = re.findall(r"^\| `([a-z_]+)` \| (.+?) \|$", text, re.MULTILINE)
+            rows = re.findall(r"^\| `([a-z0-9_.]+)` \| (.+?) \|$", text, re.MULTILINE)
             documented = {attribute: columns.split(" | ") for attribute, columns in rows}
-            attributes = actual["tally_" + name]["block"]["attributes"]
-            require(len(rows) == len(documented), f"{folder}/{name} repeats an attribute")
-            require(set(documented) == set(attributes), f"{folder}/{name} attributes differ: {set(documented) ^ set(attributes)}")
-            for attribute, spec in attributes.items():
+            block = actual["tally_" + name]["block"]
+            require(not block.get("block_types"), f"{folder}/{name}: blocks are not documented")
+            expected_attributes = {}
+            for attribute, spec in block["attributes"].items():
                 mode = "required" if spec.get("required") else "optional, computed" if spec.get("optional") and spec.get("computed") else "optional" if spec.get("optional") else "computed"
+                expected_attributes.update(expected_rows(attribute, spec["type"], mode))
+            require(len(rows) == len(documented), f"{folder}/{name} repeats an attribute")
+            require(set(documented) == set(expected_attributes), f"{folder}/{name} attributes differ: {set(documented) ^ set(expected_attributes)}")
+            for attribute, (kind, mode) in expected_attributes.items():
                 columns = documented[attribute]
-                require(columns[-1].split(", write-only")[0] == mode, f"{folder}/{name}: {attribute} mode differs")
-                if folder == "resources":
-                    schema_type = spec["type"]
-                    type_name = schema_type[0] if isinstance(schema_type, list) else schema_type
-                    type_name = {"number": "int64"}.get(type_name, type_name)
-                    require(len(columns) == 2 and columns[0] == type_name, f"{folder}/{name}: {attribute} type differs")
+                require(len(columns) == 2 and columns[0] == kind, f"{folder}/{name}: {attribute} type differs")
+                require(columns[1].split(", write-only")[0] == mode, f"{folder}/{name}: {attribute} mode differs")
             require("```hcl" in text, f"{folder}/{name} lacks an example")
             if folder == "resources":
                 require("terraform import" in text, f"{name} lacks import instructions")
@@ -186,16 +258,29 @@ def terraform(tf, work, name, content, api_url, binary):
     config.write_text('provider_installation {\n  filesystem_mirror {\n    path = ' + json.dumps(str(directory / "mirror")) + '\n    include = ["registry.terraform.io/takeokunn/tally"]\n  }\n}\n')
     home = directory / "home"
     home.mkdir()
-    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TF_CLI_CONFIG_FILE": str(config), "TF_IN_AUTOMATION": "1", "TALLY_TEST_API": api_url, "TALLY_API_KEY": KEY, "TF_VAR_signing_secret": SECRET}
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TF_CLI_CONFIG_FILE": str(config), "TF_IN_AUTOMATION": "1", "TALLY_TEST_API": api_url, "TALLY_API_KEY": KEY, **{f"TF_VAR_{variable}": value for variable, value in WRITE_ONLY.items()}}
     write_config(directory, content)
     require(json.loads(run([tf, "version", "-json"], directory, env).stdout)["terraform_version"] == work.name, "unexpected Terraform version")
     run([tf, "init", "-input=false", "-no-color"], directory, env)
     return directory, env
 
 
+def scan_plan(plan):
+    with zipfile.ZipFile(plan) as bundle:
+        names = bundle.namelist()
+        require("tfplan" in names, "saved plan lacks its plan entry")
+        for name in names:
+            no_secrets(bundle.read(name), "saved plan")
+
+
 def tf_run(tf, directory, env, *args, allowed=(0,)):
     color_option = ["-no-color"] if args[0] in ("plan", "apply", "destroy", "import") else []
-    result = run([tf, args[0], *color_option, *args[1:]], directory, env, allowed)
+    plan = directory / "saved.tfplan"
+    plan_option = [f"-out={plan}"] if args[0] == "plan" else []
+    result = run([tf, args[0], *color_option, *plan_option, *args[1:]], directory, env, allowed)
+    if args[0] == "plan":
+        scan_plan(plan)
+        plan.unlink()
     for state in directory.glob("terraform.tfstate*"):
         if state.is_file():
             no_secrets(state.read_bytes(), "Terraform state")
@@ -206,18 +291,25 @@ def stable(tf, directory, env):
     tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode")
 
 
-def change(tf, directory, env, content):
-    write_config(directory, content)
+def converge(tf, directory, env, missed):
     result = tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(0, 2))
-    require(result.returncode == 2, "intentional change was not detected")
+    require(result.returncode == 2, missed)
     tf_run(tf, directory, env, "apply", "-input=false", "-auto-approve")
     stable(tf, directory, env)
 
 
-def lifecycle(tf, work, api, url, binary, name, initial, changes, import_id):
+def change(tf, directory, env, content):
+    write_config(directory, content)
+    converge(tf, directory, env, "intentional change was not detected")
+
+
+def lifecycle(tf, work, api, url, binary, name, initial, changes, import_id, drifts=()):
     directory, env = terraform(tf, work, name, initial, url, binary)
     tf_run(tf, directory, env, "apply", "-input=false", "-auto-approve")
     stable(tf, directory, env)
+    for field, drift in drifts:
+        drift()
+        converge(tf, directory, env, f"external change to {name} {field} was not detected")
     tf_run(tf, directory, env, "state", "rm", f"tally_{name}.example")
     tf_run(tf, directory, env, "import", "-input=false", f"tally_{name}.example", import_id)
     stable(tf, directory, env)
@@ -228,13 +320,20 @@ def lifecycle(tf, work, api, url, binary, name, initial, changes, import_id):
     require(not result.stdout.strip(), f"{name} remained in state after destroy")
 
 
-def form_config(status="DRAFT", extra_block=False, question=False):
+def ephemeral_variable(name):
+    return f'variable "{name}" {{\n  type = string\n  sensitive = true\n  ephemeral = true\n}}\n'
+
+
+def form_config(status="DRAFT", extra_block=False, question=False, password=False):
     blocks = [{"uuid": "11111111-1111-4111-8111-111111111111", "type": "FORM_TITLE", "groupUuid": "11111111-1111-4111-8111-111111111111", "groupType": "FORM_TITLE", "payload": {"title": "Example"}}]
     if extra_block:
         blocks.append({"uuid": "22222222-2222-4222-8222-222222222222", "type": "TEXT", "groupUuid": "22222222-2222-4222-8222-222222222222", "groupType": "TEXT", "payload": {"html": "Hello"}})
     content = 'resource "tally_form" "example" {\n  workspace_id = "work1"\n  status = ' + json.dumps(status) + '\n  blocks_json = jsonencode(' + json.dumps(blocks) + ')\n'
     if question:
         content += '  question_titles = { question1 = "Changed" }\n'
+    if password:
+        content += '  password_wo = var.form_password\n  password_version = 1\n'
+        return ephemeral_variable("form_password") + content + '}\n'
     return content + '}\n'
 
 
@@ -269,16 +368,20 @@ def run_cli(tf, work, binary):
     try:
         data_sources(tf, work, api, url, binary)
         workspace = lambda name: f'resource "tally_workspace" "example" {{\n  name = "{name}"\n}}\n'
-        lifecycle(tf, work, api, url, binary, "workspace", workspace("Before"), [workspace("After")], "ws1")
+        lifecycle(tf, work, api, url, binary, "workspace", workspace("Before"), [workspace("After")], "ws1", [("name", lambda: api.workspace.update(name="Drifted"))])
         folder = lambda name: f'resource "tally_folder" "example" {{\n  workspace_id = "work1"\n  name = "{name}"\n}}\n'
-        lifecycle(tf, work, api, url, binary, "folder", folder("Before"), [folder("After")], "work1/folder1")
-        lifecycle(tf, work, api, url, binary, "form", form_config(), [form_config("PUBLISHED"), form_config("PUBLISHED", True), form_config("PUBLISHED", True, True)], "form1")
+        lifecycle(tf, work, api, url, binary, "folder", folder("Before"), [folder("After")], "work1/folder1", [("name", lambda: api.folder.update(name="Drifted"))])
+        lifecycle(tf, work, api, url, binary, "form", form_config(), [form_config("PUBLISHED"), form_config("PUBLISHED", True), form_config("PUBLISHED", True, True), form_config("PUBLISHED", True, True, True)], "form1")
         seed_form(api)
-        webhook = lambda suffix: 'variable "signing_secret" {\n  type = string\n  sensitive = true\n}\nresource "tally_webhook" "example" {\n  form_id = "form1"\n  url = "https://example.invalid/' + suffix + '"\n  event_types = ["FORM_RESPONSE"]\n  enabled = true\n' + ('  signing_secret_wo = var.signing_secret\n  signing_secret_version = 1\n' if suffix == "after" else "") + '}\n'
-        lifecycle(tf, work, api, url, binary, "webhook", webhook("before"), [webhook("after")], "form1/hook1")
+        secrets = '  signing_secret_wo = var.signing_secret\n  signing_secret_version = 1\n  headers_wo = { "X-Tally-Check" = var.header_value }\n  headers_version = 1\n'
+        webhook = lambda suffix: (ephemeral_variable("signing_secret") + ephemeral_variable("header_value") if suffix == "after" else "") + 'resource "tally_webhook" "example" {\n  form_id = "form1"\n  url = "https://example.invalid/' + suffix + '"\n  event_types = ["FORM_RESPONSE"]\n  enabled = true\n' + (secrets if suffix == "after" else "") + '}\n'
+        webhook_drifts = [("url", lambda: api.webhook.update(url="https://example.invalid/drifted")), ("isEnabled", lambda: api.webhook.update(isEnabled=False))]
+        lifecycle(tf, work, api, url, binary, "webhook", webhook("before"), [webhook("after")], "form1/hook1", webhook_drifts)
         api.form = None
         invite = lambda email: f'resource "tally_invite" "example" {{\n  organization_id = "org1"\n  email = "{email}"\n  workspace_ids = ["work1"]\n}}\n'
         lifecycle(tf, work, api, url, binary, "invite", invite("one@example.invalid"), [invite("two@example.invalid")], "org1/invite1")
+        unsent = [variable for variable, value in WRITE_ONLY.items() if value not in api.received]
+        require(not unsent, f"write-only values never reached the API: {unsent}")
         observed = {normalized(method, path) for method, path in api.requests}
         require(observed == OPERATIONS, f"operation table differs: missing={sorted(OPERATIONS - observed)}, unexpected={sorted(observed - OPERATIONS)}")
     finally:
@@ -296,13 +399,13 @@ def main():
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOCACHE": str(work / "go-cache"), "GOMODCACHE": str(work / "go-mod"), "GOBIN": str(work / "go-bin")}
         check_tests(env)
         binary = binaries(work, env)
-        preview(work, env)
+        preview(work, env, terraform_115)
         for name, tf in (("1.11.0", terraform_111), ("1.15.9", terraform_115)):
             version_work = work / name
             version_work.mkdir()
             run_cli(tf, version_work, binary)
             print(f"Terraform {name}: all provider checks passed")
-    print("Provider tests, documentation, and release preview passed")
+    print("Provider tests, documentation, and signed release preview passed")
 
 
 if __name__ == "__main__":

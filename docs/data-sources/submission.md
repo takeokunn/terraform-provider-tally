@@ -15,10 +15,14 @@ data "tally_submission" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `form_id` | required |
-| `submission_id` | required |
-| `submission` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `form_id` | string | required |
+| `submission_id` | string | required |
+| `submission` | object | computed |
+| `submission.id` | string | computed |
+| `submission.form_id` | string | computed |
+| `submission.submitted_at` | string | computed |
+| `submission.is_completed` | bool | computed |
 
 Only submission metadata is retained; response content is discarded.

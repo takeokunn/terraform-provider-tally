@@ -9,6 +9,7 @@ class MockAPI:
         self.key = key
         self.secret = secret
         self.requests = []
+        self.received = set()
         self.workspace = None
         self.folder = None
         self.form = None
@@ -19,6 +20,12 @@ class MockAPI:
 
     def page(self, key, items, total_key="total"):
         return {key: items, "page": 1, "limit": 50, "hasMore": False, total_key: len(items)}
+
+    def receive_webhook(self, body):
+        headers = body.get("httpHeaders") or []
+        self.received.update(header["value"] for header in headers)
+        self.received.add(body.get("signingSecret"))
+        return [{"name": header["name"], "value": "********"} for header in headers]
 
     def handle(self, method, path, query, body):
         self.requests.append((method, path))
@@ -96,6 +103,9 @@ class MockAPI:
                     return 200, self.form
                 if method == "PATCH":
                     self.form.update(body)
+                    if body.get("settings", {}).get("password") is not None:
+                        self.received.add(body["settings"]["password"])
+                        self.form["settings"] = {**body["settings"], "password": "********"}
                     return 200, {"id": "form1"}
                 if method == "DELETE":
                     self.form = None
@@ -129,11 +139,15 @@ class MockAPI:
                 items = [self.webhook] if self.webhook else []
                 return 200, self.page("webhooks", items, "totalCount")
             if method == "POST":
-                self.webhook = {"id": "hook1", "formId": body["formId"], "url": body["url"], "eventTypes": body["eventTypes"], "isEnabled": True, "httpHeaders": []}
+                self.webhook = {"id": "hook1", "formId": body["formId"], "url": body["url"], "eventTypes": body["eventTypes"], "isEnabled": True, "httpHeaders": self.receive_webhook(body)}
                 return 201, {"id": "hook1"}
         if len(parts) == 2 and parts == ["webhooks", "hook1"] and self.webhook:
             if method == "PATCH":
                 self.webhook.update({key: body[key] for key in ("url", "eventTypes", "isEnabled")})
+                if "httpHeaders" in body:
+                    self.webhook["httpHeaders"] = self.receive_webhook(body)
+                else:
+                    self.receive_webhook(body)
                 return 204, None
             if method == "DELETE":
                 self.webhook = None

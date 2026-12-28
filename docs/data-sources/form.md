@@ -14,9 +14,9 @@ data "tally_form" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `id` | required |
-| `workspace_id` | computed |
-| `name` | computed |
-| `status` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `id` | string | required |
+| `workspace_id` | string | computed |
+| `name` | string | computed |
+| `status` | string | computed |

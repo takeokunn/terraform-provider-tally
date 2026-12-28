@@ -15,16 +15,16 @@ data "tally_analytics_metrics" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `form_id` | required |
-| `period` | required |
-| `visits` | computed |
-| `visit_duration` | computed |
-| `submissions` | computed |
-| `unique_respondents` | computed |
-| `total_views` | computed |
-| `starts` | computed |
-| `completions` | computed |
-| `completion_duration` | computed |
-| `completion_rate` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `form_id` | string | required |
+| `period` | string | required |
+| `visits` | number | computed |
+| `visit_duration` | number | computed |
+| `submissions` | number | computed |
+| `unique_respondents` | number | computed |
+| `total_views` | number | computed |
+| `starts` | number | computed |
+| `completions` | number | computed |
+| `completion_duration` | number | computed |
+| `completion_rate` | number | computed |

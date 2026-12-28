@@ -14,7 +14,14 @@ data "tally_folders" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `workspace_id` | required |
-| `folders` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `workspace_id` | string | required |
+| `folders` | list(object) | computed |
+| `folders.id` | string | computed |
+| `folders.name` | string | computed |
+| `folders.workspace_id` | string | computed |
+| `folders.parent_id` | string | computed |
+| `folders.created_by_user_id` | string | computed |
+| `folders.created_at` | string | computed |
+| `folders.updated_at` | string | computed |

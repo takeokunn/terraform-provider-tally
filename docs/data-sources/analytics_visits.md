@@ -15,9 +15,10 @@ data "tally_analytics_visits" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `form_id` | required |
-| `period` | required |
-| `interval` | computed |
-| `data` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `form_id` | string | required |
+| `period` | string | required |
+| `interval` | number | computed |
+| `data` | map(object) | computed |
+| `data.total_visits` | number | computed |

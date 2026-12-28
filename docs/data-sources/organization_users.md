@@ -14,7 +14,13 @@ data "tally_organization_users" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `organization_id` | required |
-| `users` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `organization_id` | string | required |
+| `users` | list(object) | computed |
+| `users.id` | string | computed |
+| `users.first_name` | string | computed |
+| `users.last_name` | string | computed |
+| `users.full_name` | string | computed |
+| `users.email` | string | computed |
+| `users.organization_id` | string | computed |

@@ -15,14 +15,14 @@ data "tally_analytics_dimensions" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `form_id` | required |
-| `period` | required |
-| `source` | computed |
-| `browser` | computed |
-| `os` | computed |
-| `device` | computed |
-| `country` | computed |
-| `city` | computed |
-| `language` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `form_id` | string | required |
+| `period` | string | required |
+| `source` | map(number) | computed |
+| `browser` | map(number) | computed |
+| `os` | map(number) | computed |
+| `device` | map(number) | computed |
+| `country` | map(number) | computed |
+| `city` | map(number) | computed |
+| `language` | map(number) | computed |

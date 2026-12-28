@@ -14,7 +14,12 @@ data "tally_invites" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `organization_id` | required |
-| `invites` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `organization_id` | string | required |
+| `invites` | list(object) | computed |
+| `invites.id` | string | computed |
+| `invites.organization_id` | string | computed |
+| `invites.email` | string | computed |
+| `invites.created_at` | string | computed |
+| `invites.updated_at` | string | computed |

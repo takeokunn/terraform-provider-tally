@@ -23,7 +23,7 @@ An empty `workspace_ids` set is an error. Stop concurrent invitation and members
 | `id` | string | computed |
 | `organization_id` | string | required |
 | `email` | string | required |
-| `workspace_ids` | set | required |
+| `workspace_ids` | set(string) | required |
 
 ## Import
 

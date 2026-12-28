@@ -33,10 +33,10 @@ The title in `blocks_json` supplies the name. A new form defaults to DRAFT. `fol
 | `status` | string | optional, computed |
 | `blocks_json` | string | optional, computed |
 | `settings_json` | string | optional |
-| `question_titles` | map | optional |
+| `question_titles` | map(string) | optional |
 | `password_wo` | string | optional, write-only |
 | `password_clear_wo` | bool | optional, write-only |
-| `password_version` | int64 | optional |
+| `password_version` | number | optional |
 
 ## Import
 

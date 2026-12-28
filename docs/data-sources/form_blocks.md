@@ -14,8 +14,8 @@ data "tally_form_blocks" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `form_id` | required |
-| `name` | computed |
-| `blocks` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `form_id` | string | required |
+| `name` | string | computed |
+| `blocks` | list(string) | computed |

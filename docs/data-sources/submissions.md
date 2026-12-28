@@ -14,16 +14,20 @@ data "tally_submissions" "example" {
 
 ## Attributes
 
-| Name | Mode |
-| --- | --- |
-| `form_id` | required |
-| `page` | optional |
-| `limit` | optional |
-| `filter` | optional |
-| `start_date` | optional |
-| `end_date` | optional |
-| `after_id` | optional |
-| `submissions` | computed |
+| Name | Type | Mode |
+| --- | --- | --- |
+| `form_id` | string | required |
+| `page` | number | optional |
+| `limit` | number | optional |
+| `filter` | string | optional |
+| `start_date` | string | optional |
+| `end_date` | string | optional |
+| `after_id` | string | optional |
+| `submissions` | list(object) | computed |
+| `submissions.id` | string | computed |
+| `submissions.form_id` | string | computed |
+| `submissions.submitted_at` | string | computed |
+| `submissions.is_completed` | bool | computed |
 
 Only submission metadata is retained; response content is discarded.
 
