@@ -3,6 +3,7 @@ package provider_test
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -474,6 +475,39 @@ func formResourceTestUnverifiedCreate(t *testing.T) {
 }
 
 func formResourceTestReviewSuite(t *testing.T) {
+	t.Run("update_without_settings_object", func(t *testing.T) {
+		for _, mode := range []string{"null", "absent", "array", "string"} {
+			for _, clear := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s_clear_%t", mode, clear), func(t *testing.T) {
+					api := &formResourceTestAPI{}
+					p := formResourceTestNew(t, api)
+					p.apply("["+formResourceTestTitle+"]", "DRAFT")
+					api.settings = map[string]any{"password": nil}
+					password, first, second := "synthetic-secret", int64(1), int64(2)
+					written := formResourceTestApplyChange(t, p, formResourceTestChange{password: &password, version: &first})
+					if formResourceTestHasErrors(written.Diagnostics) {
+						t.Fatal("verified password write failed")
+					}
+					api.lastSettings, api.afterPatchSettings = nil, mode
+					change := formResourceTestChange{password: &password, version: &second}
+					if clear {
+						change = formResourceTestChange{clear: true, version: &second}
+					}
+					result := formResourceTestApplyChange(t, p, change)
+					if api.lastSettings == nil {
+						t.Fatal("password change was not sent")
+					}
+					if !formResourceTestHasErrors(result.Diagnostics) {
+						t.Fatal("password change without a readable settings object succeeded")
+					}
+					var version big.Float
+					if err := formResourceTestStateFields(t, p, result.NewState)["password_version"].As(&version); err != nil || version.Cmp(big.NewFloat(1)) != 0 {
+						t.Fatalf("password_version advanced: %v %v", &version, err)
+					}
+				})
+			}
+		}
+	})
 	t.Run("create_without_settings_object", formResourceTestCreateWithoutSettingsObject)
 	t.Run("unverified_create", formResourceTestUnverifiedCreate)
 	t.Run("patch_requested_settings_only", formResourceTestPatchRequestedSettingsOnly)

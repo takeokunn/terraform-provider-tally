@@ -73,6 +73,7 @@ type formResourceTestAPI struct {
 	rewriteTextOnPatch    bool
 	keepOnDelete          bool
 	readSettings          string
+	afterPatchSettings    string
 	badCreateStatus       bool
 	readFolder            string
 	otherName             bool
@@ -168,7 +169,11 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				settings["password"] = nil
 				value.(map[string]any)["settings"] = settings
 			}
-			switch a.readSettings {
+			mode := a.readSettings
+			if a.afterPatchSettings != "" && a.lastSettings != nil {
+				mode = a.afterPatchSettings
+			}
+			switch mode {
 			case "null":
 				value.(map[string]any)["settings"] = nil
 			case "absent":

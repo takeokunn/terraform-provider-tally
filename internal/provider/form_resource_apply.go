@@ -322,6 +322,10 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	if passwordChange {
 		value, ok := afterSettings["password"]
+		if afterSettings == nil {
+			mismatch = true
+			resp.Diagnostics.AddError("Unable to verify password", "The response has no settings object, so the password change cannot be verified. Check the form in Tally before retrying.")
+		}
 		if password == nil && (!ok || strings.TrimSpace(string(value)) != "null") {
 			mismatch = true
 		}
