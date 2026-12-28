@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -103,6 +104,20 @@ func (r *webhookResource) Configure(_ context.Context, req resource.ConfigureReq
 
 // webhookSubscriberMissingKey is private state set while a read omits externalSubscriber.
 const webhookSubscriberMissingKey = "external_subscriber_missing"
+
+type webhookPrivateState interface {
+	SetKey(context.Context, string, []byte) diag.Diagnostics
+}
+
+// webhookResourceRecordSubscriber keeps what the latest read showed for ModifyPlan,
+// which a plan without a refresh runs without reading again.
+func webhookResourceRecordSubscriber(ctx context.Context, private webhookPrivateState, item *webhookResourceRemote) diag.Diagnostics {
+	var missing []byte
+	if item.subscriberMissing {
+		missing = []byte("true")
+	}
+	return private.SetKey(ctx, webhookSubscriberMissingKey, missing)
+}
 
 // Terraform core plans a replacement again with a null prior state before destroying the old object.
 func (*webhookResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -463,6 +478,9 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	m.Unverified = types.BoolValue(true)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	item, err := r.lookup(ctx, m)
+	if err == nil {
+		resp.Diagnostics.Append(webhookResourceRecordSubscriber(ctx, resp.Private, item)...)
+	}
 	if err != nil || !webhookResourceMatches(m, item) {
 		resp.Diagnostics.AddError("Unable to verify webhook creation", "The webhook ID is retained. "+unverifiedRecovery)
 		return
@@ -493,11 +511,7 @@ func (r *webhookResource) Read(ctx context.Context, req resource.ReadRequest, re
 		resp.Diagnostics.AddError("Unable to verify webhook", err.Error())
 		return
 	}
-	var missing []byte
-	if item.subscriberMissing {
-		missing = []byte("true")
-	}
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, webhookSubscriberMissingKey, missing)...)
+	resp.Diagnostics.Append(webhookResourceRecordSubscriber(ctx, resp.Private, item)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -545,6 +559,9 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 	item, err = r.lookup(ctx, prior)
+	if err == nil {
+		resp.Diagnostics.Append(webhookResourceRecordSubscriber(ctx, resp.Private, item)...)
+	}
 	if err != nil || !webhookResourceMatches(m, item) {
 		resp.Diagnostics.AddError("Unable to verify webhook update", "The service response does not confirm the planned configuration. Check the webhook before applying again.")
 		return

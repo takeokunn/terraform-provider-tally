@@ -187,6 +187,61 @@ func specAttribute(t *testing.T, typ tftypes.Type, d *tfprotov6.DynamicValue, na
 	return fields[name]
 }
 
+// The read after a write records a missing key, so a plan without a refresh refuses too.
+func TestSpecWebhookSubscriberMissingAfterWrite(t *testing.T) {
+	for _, operation := range []string{"create", "update"} {
+		t.Run(operation, func(t *testing.T) {
+			url, writes := "https://example.invalid/hook", 0
+			srv := testharness.Server(formDataSourceTransport(func(r *http.Request) (*http.Response, error) {
+				status, body := 200, `{"webhooks":[{"id":"h","formId":"form","url":"`+url+`","eventTypes":["FORM_RESPONSE"],"isEnabled":true,"httpHeaders":[]}],"page":1,"limit":50,"totalCount":1,"hasMore":false}`
+				if r.Method != http.MethodGet {
+					writes++
+					var sent struct {
+						URL string `json:"url"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+						return nil, err
+					}
+					url = sent.URL
+					status, body = 204, ""
+					if r.Method == http.MethodPost {
+						status, body = 201, `{"id":"h"}`
+					}
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			}), []func() resource.Resource{provider.NewWebhookResource}, nil)
+			typ := specResourceType(t, srv, "tally_webhook")
+			events := []tftypes.Value{tftypes.NewValue(tftypes.String, "FORM_RESPONSE")}
+			config := map[string]any{"form_id": "form", "url": url, "enabled": true, "event_types": events}
+			state := map[string]any{"id": "h", "form_id": "form", "url": url, "enabled": true, "event_types": events}
+
+			prior, proposed := specValue(t, typ, nil), specValue(t, typ, config)
+			if operation == "update" {
+				prior = specValue(t, typ, state)
+				config["url"], state["url"] = url+"/changed", url+"/changed"
+				proposed = specValue(t, typ, state)
+			}
+			plan, err := srv.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: prior, ProposedNewState: proposed, Config: specValue(t, typ, config)})
+			if err != nil || len(plan.Diagnostics) != 0 {
+				t.Fatalf("plan: %v %v", formResourceTestDiagnosticText(plan.Diagnostics), err)
+			}
+			applied, err := srv.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_webhook", PriorState: prior, PlannedState: plan.PlannedState, Config: specValue(t, typ, config), PlannedPrivate: plan.PlannedPrivate})
+			if err != nil || len(applied.Diagnostics) != 0 || writes != 1 {
+				t.Fatalf("apply: writes=%d %v %v", writes, formResourceTestDiagnosticText(applied.Diagnostics), err)
+			}
+
+			config["external_subscriber"], state["external_subscriber"] = "s", "s"
+			replan, err := srv.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: applied.NewState, ProposedNewState: specValue(t, typ, state), Config: specValue(t, typ, config), PriorPrivate: applied.Private})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := formResourceTestDiagnosticText(replan.Diagnostics); !strings.Contains(text, "Unable to verify webhook") || writes != 1 {
+				t.Fatalf("writes=%d diagnostics=%v", writes, text)
+			}
+		})
+	}
+}
+
 // specValue builds an object of typ; attributes that are not named are null.
 func specValue(t *testing.T, typ tftypes.Type, set map[string]any) *tfprotov6.DynamicValue {
 	t.Helper()
