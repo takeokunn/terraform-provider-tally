@@ -20,8 +20,9 @@ import (
 
 type workspaceResource struct{ client *tally.Client }
 type workspaceResourceModel struct {
-	ID   types.String `tfsdk:"id"`
-	Name types.String `tfsdk:"name"`
+	ID         types.String `tfsdk:"id"`
+	Name       types.String `tfsdk:"name"`
+	Unverified types.Bool   `tfsdk:"creation_unverified"`
 }
 type workspaceResourceObject struct {
 	ID   string `json:"id"`
@@ -42,8 +43,9 @@ func (r *workspaceResource) Metadata(_ context.Context, req resource.MetadataReq
 }
 func (r *workspaceResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
-		"id":   schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-		"name": schema.StringAttribute{Required: true},
+		"id":                  schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+		"name":                schema.StringAttribute{Required: true},
+		"creation_unverified": unverifiedAttribute(),
 	}}
 }
 func (r *workspaceResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -133,12 +135,19 @@ func (r *workspaceResource) Create(ctx context.Context, req resource.CreateReque
 		return
 	}
 	m.ID = types.StringValue(o.ID)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+	m.Unverified = types.BoolValue(true)
 	if o.Name != m.Name.ValueString() {
-		resp.Diagnostics.AddError("Unable to verify created workspace", workspaceResourceError(nil)+" Check the workspace ID in Terraform state against Tally. If the workspace should remain managed, run terraform untaint before applying again.")
+		resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+		resp.Diagnostics.AddError("Unable to verify created workspace", workspaceResourceError(nil)+" "+unverifiedRecovery)
+		return
 	}
+	m.Unverified = types.BoolNull()
+	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *workspaceResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified workspace is not read") {
+		return
+	}
 	var m workspaceResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
@@ -161,6 +170,9 @@ func (r *workspaceResource) Read(ctx context.Context, req resource.ReadRequest, 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *workspaceResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified workspace is not updated") {
+		return
+	}
 	var m workspaceResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
@@ -189,6 +201,9 @@ func (r *workspaceResource) Update(ctx context.Context, req resource.UpdateReque
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *workspaceResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified workspace is not deleted") {
+		return
+	}
 	var m workspaceResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {

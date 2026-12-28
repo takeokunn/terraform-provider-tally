@@ -24,6 +24,9 @@ A move requires `allow_children_move = true` if descendant folders or any forms 
 | `name` | string | required |
 | `parent_id` | string | optional |
 | `allow_children_move` | bool | optional, write-only |
+| `creation_unverified` | bool | computed |
+
+`creation_unverified` is true when a creation could not be verified. While it is true, the provider rejects reads, updates, and deletes without sending a request. See [recovery](../index.md#recovering-from-a-failed-operation).
 
 ## Import
 

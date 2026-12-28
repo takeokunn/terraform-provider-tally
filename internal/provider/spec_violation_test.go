@@ -365,9 +365,9 @@ func TestSpecCreationDiagnosticsGiveNextSteps(t *testing.T) {
 	}{
 		{"webhook unverified", "tally_webhook", `{"id":"h"}`, "terraform untaint", 201, webhook},
 		{"webhook unknown", "tally_webhook", `{}`, "import", 500, webhook},
-		{"folder unverified", "tally_folder", `{"id":"f"}`, "terraform untaint", 201, folder},
+		{"folder unverified", "tally_folder", `{"id":"f"}`, "terraform state rm", 201, folder},
 		{"folder unknown", "tally_folder", `{}`, "import", 500, folder},
-		{"workspace unverified", "tally_workspace", `{"id":"w","name":"other"}`, "terraform untaint", 201, workspace},
+		{"workspace unverified", "tally_workspace", `{"id":"w","name":"other"}`, "terraform state rm", 201, workspace},
 		{"workspace unknown", "tally_workspace", `{}`, "import", 500, workspace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -394,6 +394,17 @@ func TestSpecCreationDiagnosticsGiveNextSteps(t *testing.T) {
 			result, err := srv.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: tc.kind, PriorState: specValue(t, typ, nil), PlannedState: planned, Config: specValue(t, typ, configured)})
 			if err != nil || !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), tc.want) {
 				t.Fatalf("diagnostics=%v %v", formResourceTestDiagnosticText(result.Diagnostics), err)
+			}
+			if tc.status != 201 || tc.kind == "tally_webhook" {
+				return
+			}
+			var marked bool
+			var id string
+			if err := specAttribute(t, typ, result.NewState, "creation_unverified").As(&marked); err != nil || !marked {
+				t.Fatalf("unverified creation is not marked: %v %v", marked, err)
+			}
+			if err := specAttribute(t, typ, result.NewState, "id").As(&id); err != nil || id == "" {
+				t.Fatalf("known ID was not retained: %q %v", id, err)
 			}
 		})
 	}

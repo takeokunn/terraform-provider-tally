@@ -157,7 +157,7 @@ func workspaceFolderValue(t *testing.T, typ tftypes.Type, folder bool, id any, n
 	if name == nil && id == nil {
 		v = tftypes.NewValue(typ, nil)
 	} else {
-		fields := map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, id), "name": tftypes.NewValue(tftypes.String, name)}
+		fields := map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, id), "name": tftypes.NewValue(tftypes.String, name), "creation_unverified": tftypes.NewValue(tftypes.Bool, nil)}
 		if folder {
 			fields["workspace_id"] = tftypes.NewValue(tftypes.String, "w")
 			fields["parent_id"] = tftypes.NewValue(tftypes.String, nil)
@@ -372,7 +372,7 @@ func TestWorkspaceFolder(t *testing.T) {
 		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true}
 		srv, typ, kind := workspaceFolderSetup(t, m)
 		makeState := func(parent any) *tfprotov6.DynamicValue {
-			v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "w"), "name": tftypes.NewValue(tftypes.String, "initial"), "parent_id": tftypes.NewValue(tftypes.String, parent), "allow_children_move": tftypes.NewValue(tftypes.Bool, nil)})
+			v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "w"), "name": tftypes.NewValue(tftypes.String, "initial"), "parent_id": tftypes.NewValue(tftypes.String, parent), "allow_children_move": tftypes.NewValue(tftypes.Bool, nil), "creation_unverified": tftypes.NewValue(tftypes.Bool, nil)})
 			d, err := tfprotov6.NewDynamicValue(typ, v)
 			if err != nil {
 				t.Fatal(err)
@@ -441,7 +441,7 @@ func TestWorkspaceFolder(t *testing.T) {
 		m.withForm = false
 		m.badPage = false
 		m.requests = nil
-		v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "x"), "name": tftypes.NewValue(tftypes.String, "initial"), "parent_id": tftypes.NewValue(tftypes.String, nil), "allow_children_move": tftypes.NewValue(tftypes.Bool, nil)})
+		v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "x"), "name": tftypes.NewValue(tftypes.String, "initial"), "parent_id": tftypes.NewValue(tftypes.String, nil), "allow_children_move": tftypes.NewValue(tftypes.Bool, nil), "creation_unverified": tftypes.NewValue(tftypes.Bool, nil)})
 		plan, err := tfprotov6.NewDynamicValue(typ, v)
 		if err != nil {
 			t.Fatal(err)
@@ -476,7 +476,7 @@ func TestWorkspaceFolder(t *testing.T) {
 		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true, withChild: true, withForm: true}
 		srv, typ, kind := workspaceFolderSetup(t, m)
 		value := func(parent any, allow any) *tfprotov6.DynamicValue {
-			v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "w"), "name": tftypes.NewValue(tftypes.String, "initial"), "parent_id": tftypes.NewValue(tftypes.String, parent), "allow_children_move": tftypes.NewValue(tftypes.Bool, allow)})
+			v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "w"), "name": tftypes.NewValue(tftypes.String, "initial"), "parent_id": tftypes.NewValue(tftypes.String, parent), "allow_children_move": tftypes.NewValue(tftypes.Bool, allow), "creation_unverified": tftypes.NewValue(tftypes.Bool, nil)})
 			d, err := tfprotov6.NewDynamicValue(typ, v)
 			if err != nil {
 				t.Fatal(err)
@@ -566,12 +566,18 @@ func TestWorkspaceFolder(t *testing.T) {
 		}
 		m.denied = false
 		m.location = ""
-		v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "x"), "name": tftypes.NewValue(tftypes.String, "created"), "parent_id": tftypes.NewValue(tftypes.String, nil), "allow_children_move": tftypes.NewValue(tftypes.Bool, nil)})
+		v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "f"), "workspace_id": tftypes.NewValue(tftypes.String, "x"), "name": tftypes.NewValue(tftypes.String, "created"), "parent_id": tftypes.NewValue(tftypes.String, nil), "allow_children_move": tftypes.NewValue(tftypes.Bool, nil), "creation_unverified": tftypes.NewValue(tftypes.Bool, nil)})
 		dest, err := tfprotov6.NewDynamicValue(typ, v)
 		if err != nil {
 			t.Fatal(err)
 		}
-		moved, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: created.NewState, PlannedState: &dest, Config: &dest})
+		refused, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: created.NewState, PlannedState: &dest, Config: &dest})
+		if err != nil || !strings.Contains(formResourceTestDiagnosticText(refused.Diagnostics), "is not updated") {
+			t.Fatalf("unverified folder was updated: %v %v", refused, err)
+		}
+		// The state after terraform import has no mark.
+		imported := workspaceFolderValue(t, typ, true, "f", "created")
+		moved, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: imported, PlannedState: &dest, Config: &dest})
 		if err != nil || len(moved.Diagnostics) == 0 || moved.NewState == nil {
 			t.Fatalf("move verification failure: %v %v", moved, err)
 		}
@@ -595,7 +601,7 @@ func workspaceFolderRegressionCases(t *testing.T) {
 	ctx := context.Background()
 	folderValue := func(t *testing.T, typ tftypes.Type, workspace string, parent any, allow any, id any, name string) *tfprotov6.DynamicValue {
 		t.Helper()
-		v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, id), "workspace_id": tftypes.NewValue(tftypes.String, workspace), "name": tftypes.NewValue(tftypes.String, name), "parent_id": tftypes.NewValue(tftypes.String, parent), "allow_children_move": tftypes.NewValue(tftypes.Bool, allow)})
+		v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, id), "workspace_id": tftypes.NewValue(tftypes.String, workspace), "name": tftypes.NewValue(tftypes.String, name), "parent_id": tftypes.NewValue(tftypes.String, parent), "allow_children_move": tftypes.NewValue(tftypes.Bool, allow), "creation_unverified": tftypes.NewValue(tftypes.Bool, nil)})
 		d, err := tfprotov6.NewDynamicValue(typ, v)
 		if err != nil {
 			t.Fatal(err)

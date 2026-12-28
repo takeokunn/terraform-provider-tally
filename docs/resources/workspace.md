@@ -18,6 +18,9 @@ resource "tally_workspace" "example" {
 | --- | --- | --- |
 | `id` | string | computed |
 | `name` | string | required |
+| `creation_unverified` | bool | computed |
+
+`creation_unverified` is true when a creation could not be verified. While it is true, the provider rejects reads, updates, and deletes without sending a request. See [recovery](../index.md#recovering-from-a-failed-operation).
 
 ## Import
 

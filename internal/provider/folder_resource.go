@@ -24,6 +24,7 @@ type folderResourceModel struct {
 	Name              types.String `tfsdk:"name"`
 	ParentID          types.String `tfsdk:"parent_id"`
 	AllowChildrenMove types.Bool   `tfsdk:"allow_children_move"`
+	Unverified        types.Bool   `tfsdk:"creation_unverified"`
 }
 
 func NewFolderResource() resource.Resource { return &folderResource{} }
@@ -34,6 +35,7 @@ func (r *folderResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
 		"id":           schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 		"workspace_id": schema.StringAttribute{Required: true}, "name": schema.StringAttribute{Required: true}, "parent_id": schema.StringAttribute{Optional: true}, "allow_children_move": schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Permit a move that may affect descendant folders or forms. It is read at apply time and never stored in state."},
+		"creation_unverified": unverifiedAttribute(),
 	}}
 }
 func (r *folderResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -179,18 +181,23 @@ func (r *folderResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 	m.ID = types.StringValue(f.ID)
+	m.Unverified = types.BoolValue(true)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	f, _, err = folderResourceRead(ctx, r.client, wid, f.ID)
 	if err != nil || !folderResourceMatches(m, f) {
-		resp.Diagnostics.AddError("Unable to verify created folder", workspaceResourceError(err)+" Check the folder ID in Terraform state against Tally. If the folder should remain managed, run terraform untaint before applying again.")
+		resp.Diagnostics.AddError("Unable to verify created folder", workspaceResourceError(err)+" "+unverifiedRecovery)
 		return
 	}
+	m.Unverified = types.BoolNull()
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *folderResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified folder is not read") {
+		return
+	}
 	var m folderResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
@@ -216,6 +223,9 @@ func (r *folderResource) Read(ctx context.Context, req resource.ReadRequest, res
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified folder is not updated") {
+		return
+	}
 	var m, old folderResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &m)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
@@ -312,6 +322,9 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *folderResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified folder is not deleted") {
+		return
+	}
 	var m folderResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
