@@ -40,6 +40,7 @@ type formResourceTestAPI struct {
 	deleteStatus          int
 	createdFolder         string
 	createdTemplate       string
+	createdWorkspace      string
 	failMethod            string
 	failStatus            int
 	failures              int
@@ -111,6 +112,7 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				Settings map[string]any `json:"settings"`
 				Folder   string         `json:"folderId"`
 				Template string         `json:"templateId"`
+				Owner    string         `json:"workspaceId"`
 			}
 			if json.NewDecoder(req.Body).Decode(&body) != nil {
 				return nil, fmt.Errorf("invalid JSON")
@@ -126,7 +128,7 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			if a.ignoreCreatePassword && a.settings != nil {
 				a.settings["password"] = nil
 			}
-			a.createdFolder, a.createdTemplate = body.Folder, body.Template
+			a.createdFolder, a.createdTemplate, a.createdWorkspace = body.Folder, body.Template, body.Owner
 			for _, raw := range a.blocks {
 				block := raw.(map[string]any)
 				if block["type"] == "FORM_TITLE" {
@@ -1088,7 +1090,7 @@ func formResourceTestCreationOnly(t *testing.T) {
 		t.Fatal("creation-only attributes did not plan")
 	}
 	result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: plan.PlannedState, Config: config})
-	if err != nil || len(result.Diagnostics) != 0 || api.createdFolder != "folder1" || api.createdTemplate != "template1" {
+	if err != nil || len(result.Diagnostics) != 0 || api.createdFolder != "folder1" || api.createdTemplate != "template1" || api.createdWorkspace != "work1" {
 		t.Fatal("creation-only attributes were not sent")
 	}
 	p.state = result.NewState
