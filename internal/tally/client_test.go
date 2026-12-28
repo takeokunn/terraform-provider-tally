@@ -178,6 +178,9 @@ func TestTransport(t *testing.T) {
 	if err := client.Do(context.Background(), Request{Operation: GetForm, IDs: map[string]string{"formId": "../bad"}}, nil); err == nil || calls != 1 {
 		t.Fatal("invalid identifier accepted")
 	}
+	if err := client.Do(context.Background(), Request{Operation: GetMetrics, Query: url.Values{"period": {"all"}}}, nil); err == nil || calls != 1 {
+		t.Fatal("analytics without a form ID accepted")
+	}
 	if err := client.Do(context.Background(), Request{Operation: CreateWorkspace, Body: map[string]any{"name": 42}}, nil); err == nil || calls != 1 {
 		t.Fatal("invalid body type accepted")
 	}

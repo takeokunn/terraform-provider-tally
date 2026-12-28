@@ -1376,6 +1376,11 @@ func formResourceTestIllegalTransitions(t *testing.T) {
 	if deleteErr == nil && len(deleted.Diagnostics) == 0 {
 		t.Fatal("delete without state was accepted")
 	}
+	noID := p.values("["+formResourceTestTitle+"]", "DRAFT", nil, nil)
+	deleted, deleteErr = p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: noID, PlannedState: p.null(), Config: p.null()})
+	if deleteErr != nil || len(deleted.Diagnostics) == 0 {
+		t.Fatal("delete of a state without an ID was accepted")
+	}
 	if len(api.calls) != 0 {
 		t.Fatal("an illegal transition sent an API request")
 	}
