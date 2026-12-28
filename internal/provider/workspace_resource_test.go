@@ -308,6 +308,14 @@ func TestWorkspaceFolder(t *testing.T) {
 				id = "f"
 			}
 			state := workspaceFolderValue(t, typ, folder, id, "initial")
+			m.name = "renamed outside"
+			refreshed, err := srv.ReadResource(context.Background(), &tfprotov6.ReadResourceRequest{TypeName: kind, CurrentState: state})
+			if err != nil || len(refreshed.Diagnostics) > 0 {
+				t.Fatalf("refresh after external rename: %v %v", refreshed, err)
+			}
+			if got, name := workspaceFolderFields(t, typ, refreshed.NewState); got != id || name != m.name {
+				t.Fatalf("external rename not reflected: got %s %q", got, name)
+			}
 			m.denied = true
 			read, err := srv.ReadResource(context.Background(), &tfprotov6.ReadResourceRequest{TypeName: kind, CurrentState: state})
 			if err != nil || len(read.Diagnostics) == 0 || read.NewState == nil {
