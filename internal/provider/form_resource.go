@@ -229,7 +229,7 @@ func formResourceActionTargets(blocks []any) error {
 			if id := target["requireAnswer"]; id != nil && !isBlock(id) {
 				return errors.New("requireAnswer must refer to a block in blocks_json")
 			}
-			if page, ok := target["jumpToPage"].(string); ok && formResourceUUID.MatchString(page) && !pages[strings.ToLower(page)] {
+			if page, ok := target["jumpToPage"].(string); ok && !pages[strings.ToLower(page)] {
 				return errors.New("jumpToPage must refer to a PAGE_BREAK block in blocks_json")
 			}
 		}

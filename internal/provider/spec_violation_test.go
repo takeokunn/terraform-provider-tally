@@ -72,6 +72,8 @@ func TestSpecFormActionTargets(t *testing.T) {
 		`"type":"REQUIRE_ANSWER","payload":{"requireAnswer":"` + missing + `"}`,
 		`"type":"JUMP_TO_PAGE","payload":{"jumpToPage":"` + missing + `"}`,
 		`"type":"JUMP_TO_PAGE","payload":{"jumpToPage":"22222222-2222-4222-8222-222222222222"}`,
+		`"type":"JUMP_TO_PAGE","payload":{"jumpToPage":"not-a-page"}`,
+		`"type":"JUMP_TO_PAGE","payload":{"jumpToPage":""}`,
 	} {
 		t.Run(action, func(t *testing.T) {
 			blocks := specBlocks(specBlockLogic(action))
@@ -97,6 +99,7 @@ func TestSpecFormActionTargets(t *testing.T) {
 		`"type":"REQUIRE_ANSWER","payload":{"requireAnswer":"22222222-2222-4222-8222-222222222222"}`,
 		`"type":"JUMP_TO_PAGE","payload":{"jumpToPage":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}`,
 		`"type":"JUMP_TO_PAGE","payload":{"jumpToPage":"dddddddd-dddd-4ddd-8ddd-dddddddddddd"}`,
+		`"type":"JUMP_TO_PAGE","payload":{"jumpToPage":2}`,
 	} {
 		valid := specBlocks(pageBreak, specBlockLogic(action))
 		if plan := formResourceTestNew(t, &formResourceTestAPI{}).plan(valid, "DRAFT", nil, nil); formResourceTestHasErrors(plan.Diagnostics) {
