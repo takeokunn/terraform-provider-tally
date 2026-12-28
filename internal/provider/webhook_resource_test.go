@@ -304,7 +304,68 @@ func webhookResourceSubscriberPlans(t *testing.T) {
 	}
 }
 
+func webhookResourceReplacementCreationConditions(t *testing.T) {
+	ctx := context.Background()
+	mock := &webhookResourceTransport{exists: true, url: "https://example.invalid/hook", enabled: true, headers: map[string]string{}}
+	server := testharness.Server(mock, []func() resource.Resource{provider.NewWebhookResource}, nil)
+	sch, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil || len(sch.Diagnostics) != 0 {
+		t.Fatalf("schema: %v %v", sch, err)
+	}
+	configured, err := server.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: webhookResourceDynamic(map[string]any{})})
+	if err != nil || len(configured.Diagnostics) != 0 {
+		t.Fatalf("configure: %v %v", configured, err)
+	}
+	imported, err := server.ImportResourceState(ctx, &tfprotov6.ImportResourceStateRequest{TypeName: "tally_webhook", ID: "form1/hook1"})
+	if err != nil || len(imported.Diagnostics) != 0 || len(imported.ImportedResources) != 1 {
+		t.Fatalf("import: %v %v", imported, err)
+	}
+	read, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_webhook", CurrentState: imported.ImportedResources[0].State})
+	if err != nil || len(read.Diagnostics) != 0 {
+		t.Fatalf("read: %v %v", read, err)
+	}
+	config := map[string]any{"id": nil, "form_id": "form1", "url": "https://example.invalid/hook", "event_types": []string{"FORM_RESPONSE"}, "enabled": false, "external_subscriber": "subscriber", "signing_secret_wo": nil, "signing_secret_clear_wo": true, "signing_secret_version": 1, "headers_wo": nil, "headers_clear_wo": true, "headers_version": 1}
+	proposed := map[string]any{}
+	for k, v := range config {
+		proposed[k] = v
+	}
+	proposed["id"] = "hook1"
+	proposed["signing_secret_clear_wo"] = nil
+	proposed["headers_clear_wo"] = nil
+	for _, field := range []string{"external_subscriber", "form_id"} {
+		if field == "form_id" {
+			config["form_id"] = "form2"
+			proposed["form_id"] = "form2"
+			config["external_subscriber"] = nil
+			proposed["external_subscriber"] = nil
+		}
+		plan, e := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: read.NewState, ProposedNewState: webhookResourceDynamic(proposed), Config: webhookResourceDynamic(config)})
+		if e != nil || len(plan.Diagnostics) == 0 || mock.attempts["DELETE"] != 0 {
+			t.Fatalf("disabled replacement for %s was not blocked: %v %v", field, plan, e)
+		}
+	}
+	config["form_id"] = "form1"
+	proposed["form_id"] = "form1"
+	config["external_subscriber"] = "subscriber"
+	proposed["external_subscriber"] = "subscriber"
+	config["enabled"] = true
+	proposed["enabled"] = true
+	plan, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: read.NewState, ProposedNewState: webhookResourceDynamic(proposed), Config: webhookResourceDynamic(config)})
+	if err != nil || len(plan.Diagnostics) != 0 || len(plan.RequiresReplace) == 0 {
+		t.Fatalf("clear replacement plan: %v %v", plan, err)
+	}
+	deleted, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_webhook", PriorState: read.NewState, PlannedState: webhookResourceDynamic(nil), Config: webhookResourceDynamic(nil)})
+	if err != nil || len(deleted.Diagnostics) != 0 || mock.deletes != 1 {
+		t.Fatalf("delete: %v %v", deleted, err)
+	}
+	created, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_webhook", PriorState: webhookResourceDynamic(nil), PlannedState: plan.PlannedState, Config: webhookResourceDynamic(config)})
+	if err != nil || len(created.Diagnostics) != 0 || mock.posts != 1 || mock.secret != "" || len(mock.headers) != 0 {
+		t.Fatalf("clear replacement create: %v %v", created, err)
+	}
+}
+
 func TestWebhook(t *testing.T) {
+	t.Run("replacement_creation_conditions", webhookResourceReplacementCreationConditions)
 	t.Run("operation_sequences", webhookResourceSequences)
 	t.Run("delete_verification_failure", webhookResourceDeleteFailure)
 	t.Run("write_verification_failure", webhookResourceWriteFailure)
@@ -455,6 +516,8 @@ func TestWebhook(t *testing.T) {
 		for k, v := range proposed {
 			changedPlan[k] = v
 		}
+		changedConfig["enabled"] = true
+		changedPlan["enabled"] = true
 		changedConfig[change.field] = change.value
 		changedPlan[change.field] = change.value
 		replacement, e := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: read.NewState, ProposedNewState: webhookResourceDynamic(changedPlan), Config: webhookResourceDynamic(changedConfig)})

@@ -80,6 +80,37 @@ func (r *webhookResource) Configure(_ context.Context, req resource.ConfigureReq
 	}
 }
 
+func (*webhookResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var m, prior webhookResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &m)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	formChanged := !m.FormID.IsUnknown() && !m.FormID.Equal(prior.FormID)
+	subscriberChanged := !m.Subscriber.IsUnknown() && !m.Subscriber.Equal(prior.Subscriber)
+	if !formChanged && !subscriberChanged {
+		return
+	}
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("signing_secret_wo"), &m.Secret)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("signing_secret_clear_wo"), &m.SecretClear)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("headers_wo"), &m.Headers)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("headers_clear_wo"), &m.HeadersClear)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	body, err := webhookResourceInput(ctx, m, true)
+	if err == nil {
+		err = webhookResourceSecrets(ctx, body, m, nil, nil)
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid replacement webhook", err.Error())
+	}
+}
+
 func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bool) (map[string]any, error) {
 	if m.FormID.IsNull() || m.FormID.IsUnknown() || !webhookResourceIDPattern.MatchString(m.FormID.ValueString()) || m.URL.IsNull() || m.URL.IsUnknown() || m.Events.IsNull() || m.Events.IsUnknown() || m.Enabled.IsNull() || m.Enabled.IsUnknown() {
 		return nil, fmt.Errorf("Required attributes must be known and valid.")
@@ -159,7 +190,7 @@ func webhookResourceSecrets(ctx context.Context, body map[string]any, m webhookR
 					return fmt.Errorf("A changed signing secret version requires a value or explicit clear.")
 				}
 				body["signingSecret"] = nil
-			} else if m.SecretClear.ValueBool() || !m.SecretVersion.IsNull() {
+			} else if !m.SecretClear.ValueBool() && !m.SecretVersion.IsNull() {
 				return fmt.Errorf("A new signing secret version requires a value.")
 			}
 		} else {
@@ -179,7 +210,7 @@ func webhookResourceSecrets(ctx context.Context, body map[string]any, m webhookR
 					return fmt.Errorf("A changed headers version requires values or an explicit clear.")
 				}
 				body["httpHeaders"] = nil
-			} else if m.HeadersClear.ValueBool() || !m.HeadersVersion.IsNull() {
+			} else if !m.HeadersClear.ValueBool() && !m.HeadersVersion.IsNull() {
 				return fmt.Errorf("A new headers version requires values.")
 			}
 			return nil

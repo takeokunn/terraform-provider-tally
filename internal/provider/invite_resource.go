@@ -286,7 +286,9 @@ func inviteResourceSameIDs(a, b []string) bool {
 }
 func inviteResourceSet(ctx context.Context, m *inviteResourceModel, i inviteResourceInvite, ids []string) error {
 	m.ID = types.StringValue(i.ID)
-	m.Email = types.StringValue(i.Email)
+	if m.Email.IsNull() || m.Email.IsUnknown() || !strings.EqualFold(m.Email.ValueString(), i.Email) {
+		m.Email = types.StringValue(i.Email)
+	}
 	values := make([]attr.Value, 0, len(ids))
 	for _, id := range ids {
 		values = append(values, types.StringValue(id))
@@ -396,7 +398,7 @@ func (r *inviteResource) Read(ctx context.Context, req resource.ReadRequest, res
 		}
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to verify invitation", err.Error())
+		resp.Diagnostics.AddError("Unable to verify invitation", err.Error()+" Check membership and access. To stop managing the invitation, remove its configuration and use terraform state rm before the next apply.")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
@@ -458,6 +460,9 @@ func (r *inviteResource) Update(ctx context.Context, req resource.UpdateRequest,
 	err = r.client.Do(ctx, tally.Request{Operation: tally.DeleteInvite, ExpectedStatus: 204, IDs: map[string]string{"organizationId": prior.OrganizationID.ValueString(), "inviteId": prior.ID.ValueString()}}, nil)
 	if err == nil {
 		err = r.create(ctx, &m)
+		if err != nil {
+			err = fmt.Errorf("The previous invitation was cancelled. %w", err)
+		}
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to replace invitation", err.Error())

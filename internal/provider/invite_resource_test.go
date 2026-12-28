@@ -29,6 +29,7 @@ type inviteResourceTransport struct {
 	createFault                                         string
 	faultMethod                                         string
 	faultStatus                                         int
+	lowercaseEmail                                      bool
 	attempts                                            map[string]int
 }
 
@@ -109,6 +110,9 @@ func (m *inviteResourceTransport) RoundTrip(req *http.Request) (*http.Response, 
 			}
 			_ = json.NewDecoder(req.Body).Decode(&input)
 			m.email = input.Email
+			if m.lowercaseEmail {
+				m.email = strings.ToLower(m.email)
+			}
 			m.workspaces = input.WorkspaceIDs
 			if m.createFault == "wrong_workspaces" {
 				m.workspaces = []string{"ws2"}
@@ -140,7 +144,53 @@ func (m *inviteResourceTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 }
 
+func inviteResourceNormalizedEmailPlan(t *testing.T) {
+	ctx := context.Background()
+	mock := &inviteResourceTransport{lowercaseEmail: true}
+	server := testharness.Server(mock, []func() resource.Resource{provider.NewInviteResource}, nil)
+	sch, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil || len(sch.Diagnostics) != 0 {
+		t.Fatalf("schema: %v %v", sch, err)
+	}
+	configured, err := server.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: webhookResourceDynamic(map[string]any{})})
+	if err != nil || len(configured.Diagnostics) != 0 {
+		t.Fatalf("configure: %v %v", configured, err)
+	}
+	config := map[string]any{"id": nil, "organization_id": "org1", "email": "Person@example.invalid", "workspace_ids": []string{"ws1"}}
+	plan, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_invite", PriorState: webhookResourceDynamic(nil), ProposedNewState: webhookResourceDynamic(config), Config: webhookResourceDynamic(config)})
+	if err != nil || len(plan.Diagnostics) != 0 {
+		t.Fatalf("plan: %v %v", plan, err)
+	}
+	created, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: webhookResourceDynamic(nil), PlannedState: plan.PlannedState, Config: webhookResourceDynamic(config)})
+	if err != nil || len(created.Diagnostics) != 0 {
+		t.Fatalf("create: %v %v", created, err)
+	}
+	read, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_invite", CurrentState: created.NewState})
+	if err != nil || len(read.Diagnostics) != 0 {
+		t.Fatalf("read: %v %v", read, err)
+	}
+	proposed := map[string]any{}
+	for k, v := range config {
+		proposed[k] = v
+	}
+	proposed["id"] = "invite1"
+	plan, err = server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_invite", PriorState: read.NewState, ProposedNewState: webhookResourceDynamic(proposed), Config: webhookResourceDynamic(config)})
+	if err != nil || len(plan.Diagnostics) != 0 {
+		t.Fatalf("second plan: %v %v", plan, err)
+	}
+	typ := sch.ResourceSchemas["tally_invite"].ValueType()
+	stateValue, err := read.NewState.Unmarshal(typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planValue, err := plan.PlannedState.Unmarshal(typ)
+	if err != nil || !stateValue.Equal(planValue) || mock.posts != 1 || mock.deletes != 0 {
+		t.Fatal("normalized email caused a plan difference or another invitation")
+	}
+}
+
 func TestInvite(t *testing.T) {
+	t.Run("normalized_email_plan", inviteResourceNormalizedEmailPlan)
 	t.Run("operation_sequences", inviteResourceSequences)
 	t.Run("delete_verification_failure", inviteResourceDeleteFailure)
 	t.Run("creation_ambiguity", inviteResourceCreationAmbiguity)
@@ -210,6 +260,9 @@ func TestInvite(t *testing.T) {
 	memberRead, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_invite", CurrentState: refreshed.NewState})
 	if err != nil || len(memberRead.Diagnostics) == 0 || mock.posts != 1 || mock.deletes != 0 {
 		t.Fatal("member with a stale invitation was treated as pending")
+	}
+	if !strings.Contains(webhookResourceDiagnostics(memberRead.Diagnostics), "terraform state rm") {
+		t.Fatal("member diagnostic omitted state removal guidance")
 	}
 	if memberRead.NewState == nil {
 		t.Fatal("member conflict removed state")
@@ -420,6 +473,9 @@ func inviteResourceRequestFailures(t *testing.T) {
 				}
 				if mode == "UPDATE_POST" && mock.attempts["DELETE"] != 1 {
 					t.Fatal("replacement did not cancel exactly once")
+				}
+				if mode == "UPDATE_POST" && !strings.Contains(webhookResourceDiagnostics(result.Diagnostics), "previous invitation was cancelled") {
+					t.Fatal("replacement failure omitted cancellation outcome")
 				}
 				if mode != "POST" {
 					if result.NewState == nil {
