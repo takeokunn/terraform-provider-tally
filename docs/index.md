@@ -1,0 +1,11 @@
+# Tally provider
+
+Set `TALLY_API_KEY` in the environment. The API key must use Tally API version 2025-02-01 or later; the provider does not send a `tally-version` header. Terraform 1.11 or later is required.
+
+Names with leading or trailing whitespace are rejected. `allow_children_move` also applies to forms within a folder being moved.
+
+If a folder was deleted outside Terraform, remove its stale state entry with `terraform state rm` before reconciling the configuration. If verification after creation fails, inspect the remote object and its state before using `terraform untaint` to retain a confirmed object. If the creation result is unknown, stop and establish whether it exists before applying again; import it if it exists.
+
+Deleting the last webhook can affect the integration itself. API requests are subject to Tally's nominal limit of 100 requests per minute.
+
+Resource and data source reference pages will be added when their schemas are integrated.

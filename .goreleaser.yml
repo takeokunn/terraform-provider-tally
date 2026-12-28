@@ -1,0 +1,25 @@
+version: 2
+builds:
+  - env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: ['-s -w -X main.version={{ .Version }}']
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    binary: 'terraform-provider-tally_v{{ .Version }}'
+archives:
+  - formats: [zip]
+    name_template: 'terraform-provider-tally_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files: [LICENSE, README.md]
+checksum:
+  name_template: 'terraform-provider-tally_{{ .Version }}_SHA256SUMS'
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: 'terraform-provider-tally_{{ .Version }}_manifest.json'
+signs:
+  - artifacts: checksum
+    args: ['--batch', '--yes', '--pinentry-mode', 'loopback', '--passphrase-fd', '0', '--output', '${signature}', '--detach-sign', '${artifact}']
+    stdin: '{{ .Env.GPG_PASSPHRASE }}'
+release:
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: 'terraform-provider-tally_{{ .Version }}_manifest.json'

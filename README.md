@@ -1,0 +1,23 @@
+# Tally Terraform Provider
+
+This provider manages Tally through its public API. Terraform 1.11 or later is required.
+Use an API key whose Tally API version is 2025-02-01 or later. The provider does not send a `tally-version` header.
+Set `TALLY_API_KEY` in the environment before running Terraform.
+
+```hcl
+terraform {
+  required_providers {
+    tally = {
+      source  = "takeokunn/tally"
+      version = "0.1.0"
+    }
+  }
+}
+
+provider "tally" {}
+```
+
+The API has a nominal limit of 100 requests per minute. Avoid concurrent changes to the same objects.
+See [the provider guide](docs/index.md) for recovery and usage notes.
+
+The project is licensed under MPL-2.0.
