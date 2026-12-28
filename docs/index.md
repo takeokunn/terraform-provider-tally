@@ -4,7 +4,29 @@ Set `TALLY_API_KEY` in the environment. The API key must use Tally API version 2
 
 Names with leading or trailing whitespace are rejected. `allow_children_move` also applies to forms within a folder being moved.
 
-If a folder was deleted outside Terraform, remove its stale state entry with `terraform state rm` before reconciling the configuration. If verification after creation fails, inspect the remote object and its state before using `terraform untaint` to retain a confirmed object. Forms are the exception: the provider refuses to delete a form whose creation was never verified, even after `terraform untaint`. Check the ID against Tally, run `terraform state rm`, and import the form if it exists. With `create_before_destroy`, the replacement is created before the refusal, so do not apply a tainted form again before recovering it. If the creation result is unknown, stop and establish whether it exists before applying again; import it if it exists.
+## Recovering from a failed operation
+
+If an apply fails while creating a resource, do not run `terraform apply` again until you have checked the object in Tally. Terraform may mark the resource as tainted and replace it on the next apply.
+
+### The creation result is unknown
+
+If the error leaves no ID in state, find out whether the object exists in Tally. Import it if it does; otherwise apply again.
+
+### Verification failed for a workspace, folder, webhook, or invite
+
+Compare the object in Tally with the ID in state. To keep a confirmed object, run `terraform untaint <address>`.
+
+### Verification failed for a form
+
+The provider refuses to delete a form whose creation was never verified, even after `terraform untaint`. Check whether the form with the ID in state exists in Tally, then run `terraform state rm <address>`. If the form exists, run `terraform import <address> <id>`. If it does not, run `terraform apply` to create it.
+
+With `create_before_destroy`, an apply creates the replacement before the provider refuses the deletion. In that case `terraform state rm` removes both forms from state. First record both IDs from `terraform show`. After removing them, import the form you keep and delete the other in Tally if you no longer need it.
+
+### A folder was deleted outside Terraform
+
+Run `terraform state rm <address>`. Then remove the resource block, or keep it and apply to create a new folder.
+
+## Limits
 
 Deleting the last webhook can affect the integration itself. API requests are subject to Tally's nominal limit of 100 requests per minute.
 
