@@ -75,6 +75,7 @@ type formResourceTestAPI struct {
 	readSettings          string
 	badCreateStatus       bool
 	readFolder            string
+	otherName             bool
 }
 
 func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -132,6 +133,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 						a.name = html
 					}
 				}
+			}
+			if a.otherName {
+				a.name = "Other"
 			}
 			status = 201
 			value = map[string]any{"id": "form1", "workspaceId": "work1", "status": a.status, "name": a.name}
@@ -1564,7 +1568,19 @@ func formResourceTestRequiredBlockFields(t *testing.T) {
 	}
 }
 
+func formResourceTestCreatedName(t *testing.T) {
+	api := &formResourceTestAPI{otherName: true}
+	p := formResourceTestNew(t, api)
+	blocks := "[" + formResourceTestTitle + "]"
+	plan := p.plan(blocks, "DRAFT", nil, nil)
+	result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: plan.PlannedState, Config: p.values(blocks, "DRAFT", nil, nil)})
+	if err != nil || !formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("a form created under another name was accepted")
+	}
+}
+
 func TestForm(t *testing.T) {
+	t.Run("created_name", formResourceTestCreatedName)
 	t.Run("updates", formResourceTestUpdateSuite)
 	t.Run("required_block_fields", formResourceTestRequiredBlockFields)
 	api := &formResourceTestAPI{}
