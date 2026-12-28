@@ -306,7 +306,8 @@ func webhookResourceSubscriberPlans(t *testing.T) {
 
 func webhookResourceReplacementCreationConditions(t *testing.T) {
 	ctx := context.Background()
-	mock := &webhookResourceTransport{exists: true, url: "https://example.invalid/hook", enabled: true, headers: map[string]string{}}
+	subscriber := "subscriber"
+	mock := &webhookResourceTransport{exists: true, url: "https://example.invalid/hook", enabled: true, subscriber: &subscriber, headers: map[string]string{}}
 	server := testharness.Server(mock, []func() resource.Resource{provider.NewWebhookResource}, nil)
 	sch, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
 	if err != nil || len(sch.Diagnostics) != 0 {
@@ -324,36 +325,108 @@ func webhookResourceReplacementCreationConditions(t *testing.T) {
 	if err != nil || len(read.Diagnostics) != 0 {
 		t.Fatalf("read: %v %v", read, err)
 	}
-	config := map[string]any{"id": nil, "form_id": "form1", "url": "https://example.invalid/hook", "event_types": []string{"FORM_RESPONSE"}, "enabled": false, "external_subscriber": "subscriber", "signing_secret_wo": nil, "signing_secret_clear_wo": true, "signing_secret_version": 1, "headers_wo": nil, "headers_clear_wo": true, "headers_version": 1}
-	proposed := map[string]any{}
-	for k, v := range config {
-		proposed[k] = v
-	}
-	proposed["id"] = "hook1"
-	proposed["signing_secret_clear_wo"] = nil
-	proposed["headers_clear_wo"] = nil
-	for _, field := range []string{"external_subscriber", "form_id"} {
-		if field == "form_id" {
-			config["form_id"] = "form2"
-			proposed["form_id"] = "form2"
-			config["external_subscriber"] = nil
-			proposed["external_subscriber"] = nil
+
+	typ := sch.ResourceSchemas["tally_webhook"].ValueType()
+	base := map[string]any{"id": nil, "form_id": "form1", "url": "https://example.invalid/hook", "event_types": []string{"FORM_RESPONSE"}, "enabled": true, "external_subscriber": subscriber, "signing_secret_wo": nil, "signing_secret_clear_wo": nil, "signing_secret_version": nil, "headers_wo": nil, "headers_clear_wo": nil, "headers_version": nil}
+	value := func(input map[string]any, overrides map[string]tftypes.Value) *tfprotov6.DynamicValue {
+		decoded, e := webhookResourceDynamic(input).Unmarshal(typ)
+		if e != nil {
+			t.Fatal(e)
 		}
-		plan, e := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: read.NewState, ProposedNewState: webhookResourceDynamic(proposed), Config: webhookResourceDynamic(config)})
-		if e != nil || len(plan.Diagnostics) == 0 || mock.attempts["DELETE"] != 0 {
-			t.Fatalf("disabled replacement for %s was not blocked: %v %v", field, plan, e)
+		var fields map[string]tftypes.Value
+		if e = decoded.As(&fields); e != nil {
+			t.Fatal(e)
+		}
+		for name, override := range overrides {
+			fields[name] = override
+		}
+		result, e := tfprotov6.NewDynamicValue(typ, tftypes.NewValue(typ, fields))
+		if e != nil {
+			t.Fatal(e)
+		}
+		return &result
+	}
+	// Core replans a replacement with a null prior and without write-only values in the proposed state.
+	planNew := func(changes map[string]any, unknowns map[string]tftypes.Value) *tfprotov6.PlanResourceChangeResponse {
+		config, proposed, proposedUnknowns := map[string]any{}, map[string]any{}, map[string]tftypes.Value{}
+		for k, v := range base {
+			config[k] = v
+		}
+		for k, v := range changes {
+			config[k] = v
+		}
+		for k, v := range config {
+			proposed[k] = v
+		}
+		for k, v := range unknowns {
+			proposedUnknowns[k] = v
+		}
+		for _, name := range []string{"signing_secret_wo", "signing_secret_clear_wo", "headers_wo", "headers_clear_wo"} {
+			proposed[name] = nil
+			delete(proposedUnknowns, name)
+		}
+		plan, e := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: webhookResourceDynamic(nil), ProposedNewState: value(proposed, proposedUnknowns), Config: value(config, unknowns)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return plan
+	}
+	unknownString := tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
+	unknownNumber := tftypes.NewValue(tftypes.Number, tftypes.UnknownValue)
+	headers := func(values map[string]tftypes.Value) tftypes.Value {
+		return tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, values)
+	}
+
+	calls := mock.calls
+	for name, tc := range map[string]struct {
+		changes  map[string]any
+		unknowns map[string]tftypes.Value
+	}{
+		"disabled_with_unknown_form":   {map[string]any{"enabled": false}, map[string]tftypes.Value{"form_id": unknownString}},
+		"secret_version_without_value": {map[string]any{"signing_secret_version": 1}, nil},
+		"header_version_without_value": {map[string]any{"headers_version": 1}, nil},
+		"duplicate_name_with_unknown_value": {map[string]any{"headers_version": 1}, map[string]tftypes.Value{"headers_wo": headers(map[string]tftypes.Value{
+			"X-Token": unknownString,
+			"x-token": tftypes.NewValue(tftypes.String, "header-value"),
+		})}},
+	} {
+		plan := planNew(tc.changes, tc.unknowns)
+		if len(plan.Diagnostics) != 1 || plan.Diagnostics[0].Summary != "Invalid new webhook" {
+			t.Errorf("%s was not rejected: %s", name, webhookResourceDiagnostics(plan.Diagnostics))
 		}
 	}
-	config["form_id"] = "form1"
-	proposed["form_id"] = "form1"
-	config["external_subscriber"] = "subscriber"
-	proposed["external_subscriber"] = "subscriber"
-	config["enabled"] = true
-	proposed["enabled"] = true
-	plan, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: read.NewState, ProposedNewState: webhookResourceDynamic(proposed), Config: webhookResourceDynamic(config)})
-	if err != nil || len(plan.Diagnostics) != 0 || len(plan.RequiresReplace) == 0 {
-		t.Fatalf("clear replacement plan: %v %v", plan, err)
+	for name, tc := range map[string]struct {
+		changes  map[string]any
+		unknowns map[string]tftypes.Value
+	}{
+		"form_id":        {nil, map[string]tftypes.Value{"form_id": unknownString}},
+		"url":            {nil, map[string]tftypes.Value{"url": unknownString}},
+		"enabled":        {nil, map[string]tftypes.Value{"enabled": tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue)}},
+		"event_element":  {nil, map[string]tftypes.Value{"event_types": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{unknownString})}},
+		"secret":         {map[string]any{"signing_secret_version": 1}, map[string]tftypes.Value{"signing_secret_wo": unknownString}},
+		"secret_version": {nil, map[string]tftypes.Value{"signing_secret_version": unknownNumber}},
+		"header_element": {map[string]any{"headers_version": 1}, map[string]tftypes.Value{"headers_wo": headers(map[string]tftypes.Value{"X-Token": unknownString})}},
+		"header_map":     {map[string]any{"headers_version": 1}, map[string]tftypes.Value{"headers_wo": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, tftypes.UnknownValue)}},
+	} {
+		plan := planNew(tc.changes, tc.unknowns)
+		if len(plan.Diagnostics) != 0 {
+			t.Errorf("unknown %s was rejected: %s", name, webhookResourceDiagnostics(plan.Diagnostics))
+		}
 	}
+	if mock.calls != calls {
+		t.Fatal("planning sent a request")
+	}
+
+	plan := planNew(map[string]any{"signing_secret_clear_wo": true, "signing_secret_version": 1, "headers_clear_wo": true, "headers_version": 1}, nil)
+	if len(plan.Diagnostics) != 0 {
+		t.Fatalf("clear replacement plan: %s", webhookResourceDiagnostics(plan.Diagnostics))
+	}
+	config := map[string]any{}
+	for k, v := range base {
+		config[k] = v
+	}
+	config["signing_secret_clear_wo"], config["signing_secret_version"] = true, 1
+	config["headers_clear_wo"], config["headers_version"] = true, 1
 	deleted, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_webhook", PriorState: read.NewState, PlannedState: webhookResourceDynamic(nil), Config: webhookResourceDynamic(nil)})
 	if err != nil || len(deleted.Diagnostics) != 0 || mock.deletes != 1 {
 		t.Fatalf("delete: %v %v", deleted, err)

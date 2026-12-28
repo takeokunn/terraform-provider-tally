@@ -80,6 +80,10 @@ func (*inviteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if !plan.Email.IsNull() && !plan.Email.IsUnknown() && strings.EqualFold(plan.Email.ValueString(), prior.Email.ValueString()) {
+		plan.Email = prior.Email
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("email"), prior.Email)...)
+	}
 	if !plan.OrganizationID.Equal(prior.OrganizationID) || !plan.Email.Equal(prior.Email) || !plan.WorkspaceIDs.Equal(prior.WorkspaceIDs) {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("id"), types.StringUnknown())...)
 	}

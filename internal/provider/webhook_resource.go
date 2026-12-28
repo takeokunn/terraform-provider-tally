@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -80,35 +81,72 @@ func (r *webhookResource) Configure(_ context.Context, req resource.ConfigureReq
 	}
 }
 
+// Terraform core plans a replacement again with a null prior state before destroying the old object.
 func (*webhookResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
-	var m, prior webhookResourceModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &m)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	var m webhookResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	formChanged := !m.FormID.IsUnknown() && !m.FormID.Equal(prior.FormID)
-	subscriberChanged := !m.Subscriber.IsUnknown() && !m.Subscriber.Equal(prior.Subscriber)
-	if !formChanged && !subscriberChanged {
-		return
+	if err := webhookResourceCheckNew(ctx, m); err != nil {
+		resp.Diagnostics.AddError("Invalid new webhook", err.Error())
 	}
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("signing_secret_wo"), &m.Secret)...)
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("signing_secret_clear_wo"), &m.SecretClear)...)
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("headers_wo"), &m.Headers)...)
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("headers_clear_wo"), &m.HeadersClear)...)
-	if resp.Diagnostics.HasError() {
-		return
+}
+
+func webhookResourceCheckNew(ctx context.Context, m webhookResourceModel) error {
+	known := func(v attr.Value) bool { return !v.IsNull() && !v.IsUnknown() }
+	if known(m.FormID) && !webhookResourceIDPattern.MatchString(m.FormID.ValueString()) {
+		return fmt.Errorf("form_id is invalid.")
 	}
-	body, err := webhookResourceInput(ctx, m, true)
-	if err == nil {
-		err = webhookResourceSecrets(ctx, body, m, nil, nil)
+	if known(m.URL) {
+		if err := webhookResourceCheckURL(m.URL.ValueString()); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid replacement webhook", err.Error())
+	if known(m.Events) && !slices.ContainsFunc(m.Events.Elements(), attr.Value.IsUnknown) {
+		if _, err := webhookResourceEvents(ctx, m.Events); err != nil {
+			return err
+		}
 	}
+	if known(m.Enabled) && !m.Enabled.ValueBool() {
+		return fmt.Errorf("A new webhook must be enabled.")
+	}
+	if (known(m.Secret) && m.SecretVersion.IsNull()) || (known(m.Headers) && m.HeadersVersion.IsNull()) {
+		return fmt.Errorf("Secret values require a version.")
+	}
+	if known(m.Secret) && !webhookResourceSecretValid(m.Secret.ValueString()) {
+		return fmt.Errorf("The signing secret is invalid.")
+	}
+	if (m.SecretClear.ValueBool() && known(m.Secret)) || (m.HeadersClear.ValueBool() && known(m.Headers)) {
+		return fmt.Errorf("A value and its clear flag cannot be supplied together.")
+	}
+	if m.Secret.IsNull() && !m.SecretClear.IsUnknown() && !m.SecretClear.ValueBool() && known(m.SecretVersion) {
+		return fmt.Errorf("A new signing secret version requires a value.")
+	}
+	if m.Headers.IsNull() && !m.HeadersClear.IsUnknown() && !m.HeadersClear.ValueBool() && known(m.HeadersVersion) {
+		return fmt.Errorf("A new headers version requires values.")
+	}
+	if !known(m.Headers) {
+		return nil
+	}
+	if len(m.Headers.Elements()) == 0 {
+		return fmt.Errorf("Use the explicit clear flag to remove headers.")
+	}
+	seen := map[string]bool{}
+	for name, element := range m.Headers.Elements() {
+		value, ok := element.(types.String)
+		if !ok || value.IsNull() {
+			return fmt.Errorf("Header values must be known strings.")
+		}
+		// An unknown value reads as "", so only its name is checked here.
+		if !webhookResourceHeaderValid(name, value.ValueString(), seen) {
+			return fmt.Errorf("Invalid header name or value.")
+		}
+	}
+	return nil
 }
 
 func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bool) (map[string]any, error) {

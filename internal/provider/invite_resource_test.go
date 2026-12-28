@@ -246,7 +246,48 @@ func inviteResourceChangedBeforeUpdate(t *testing.T) {
 	}
 }
 
+func inviteResourceImportedEmailCasePlan(t *testing.T) {
+	ctx := context.Background()
+	mock := &inviteResourceTransport{inviteID: "invite1", email: "person@example.invalid", workspaces: []string{"ws1"}}
+	server := testharness.Server(mock, []func() resource.Resource{provider.NewInviteResource}, nil)
+	sch, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil || len(sch.Diagnostics) != 0 {
+		t.Fatalf("schema: %v %v", sch, err)
+	}
+	configured, err := server.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: webhookResourceDynamic(map[string]any{})})
+	if err != nil || len(configured.Diagnostics) != 0 {
+		t.Fatalf("configure: %v %v", configured, err)
+	}
+	imported, err := server.ImportResourceState(ctx, &tfprotov6.ImportResourceStateRequest{TypeName: "tally_invite", ID: "org1/invite1"})
+	if err != nil || len(imported.Diagnostics) != 0 || len(imported.ImportedResources) != 1 {
+		t.Fatalf("import: %v %v", imported, err)
+	}
+	read, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_invite", CurrentState: imported.ImportedResources[0].State})
+	if err != nil || len(read.Diagnostics) != 0 {
+		t.Fatalf("read: %v %v", read, err)
+	}
+	config := map[string]any{"id": nil, "organization_id": "org1", "email": "Person@Example.invalid", "workspace_ids": []string{"ws1"}}
+	proposed := map[string]any{"id": "invite1", "organization_id": "org1", "email": "Person@Example.invalid", "workspace_ids": []string{"ws1"}}
+	plan, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_invite", PriorState: read.NewState, ProposedNewState: webhookResourceDynamic(proposed), Config: webhookResourceDynamic(config)})
+	if err != nil || len(plan.Diagnostics) != 0 || len(plan.RequiresReplace) != 0 {
+		t.Fatalf("plan: %v %v", plan, err)
+	}
+	typ := sch.ResourceSchemas["tally_invite"].ValueType()
+	stateValue, err := read.NewState.Unmarshal(typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planValue, err := plan.PlannedState.Unmarshal(typ)
+	if err != nil || !stateValue.Equal(planValue) {
+		t.Fatal("email case caused a plan difference")
+	}
+	if mock.attempts["DELETE"] != 0 || mock.attempts["POST"] != 0 {
+		t.Fatal("email case sent the invitation again")
+	}
+}
+
 func TestInvite(t *testing.T) {
+	t.Run("imported_email_case_plan", inviteResourceImportedEmailCasePlan)
 	t.Run("normalized_email_plan", inviteResourceNormalizedEmailPlan)
 	t.Run("organization_only_duplicate", inviteResourceOrganizationOnlyDuplicate)
 	t.Run("changed_before_update", inviteResourceChangedBeforeUpdate)
