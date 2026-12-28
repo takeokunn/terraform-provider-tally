@@ -167,19 +167,7 @@ func formResourcePasswordAction(m formResourceModel, old *formResourceModel) (bo
 }
 
 func formResourcePatchSettings(remote map[string]json.RawMessage, target map[string]json.RawMessage, passwordChange bool, password any) (map[string]any, error) {
-	result := make(map[string]any, len(remote)+len(target)+1)
-	for key, value := range remote {
-		if key != "password" {
-			result[key] = value
-		}
-	}
-	observed, err := json.Marshal(result)
-	if err != nil {
-		return nil, errors.New("the observed settings cannot be encoded")
-	}
-	if _, err := formResourceSettings(string(observed)); err != nil {
-		return nil, errors.New("the observed settings contain a password field")
-	}
+	result := make(map[string]any, len(target)+1)
 	for key, value := range target {
 		result[key] = value
 	}

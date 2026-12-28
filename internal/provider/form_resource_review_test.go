@@ -358,8 +358,9 @@ func formResourceTestReplacementWithNullPassword(t *testing.T) {
 	before := len(api.calls)
 	target := `{"isClosed":true}`
 	result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target})
-	if formResourceTestHasErrors(result.Diagnostics) {
-		t.Fatal("replacement update failed")
+	text := formResourceTestDiagnosticText(result.Diagnostics)
+	if !formResourceTestHasErrors(result.Diagnostics) || !strings.Contains(text, "Unmanaged settings changed") || !strings.Contains(text, "language") {
+		t.Fatal("replacement loss of an unmanaged setting was not diagnosed")
 	}
 	writes := 0
 	for _, call := range api.calls[before:] {
@@ -370,21 +371,36 @@ func formResourceTestReplacementWithNullPassword(t *testing.T) {
 	if writes != 1 {
 		t.Fatalf("form patch count = %d, want 1", writes)
 	}
-	if _, present := api.lastSettings["password"]; present {
-		t.Fatal("unchanged password was sent")
+	if len(api.lastSettings) != 1 || api.lastSettings["isClosed"] != true {
+		t.Fatalf("patch settings = %v", api.lastSettings)
 	}
-	if _, present := api.settings["password"]; present {
+	if len(api.settings) != 1 {
 		t.Fatal("mock did not replace settings")
 	}
-	if api.settings["isClosed"] != true || api.settings["language"] != "fr" || len(api.settings) != 2 {
-		t.Fatal("replacement did not retain the expected settings")
+}
+
+func formResourceTestPatchRequestedSettingsOnly(t *testing.T) {
+	api := &formResourceTestAPI{}
+	p := formResourceTestNew(t, api)
+	p.apply("["+formResourceTestTitle+"]", "DRAFT")
+	api.settings = map[string]any{"password": nil, "isClosed": false, "language": "fr"}
+	api.questions = map[string]string{"q1": "Old"}
+	initial := `{"isClosed":false}`
+	if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &initial, questions: map[string]string{"q1": "Old"}}); formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("management start failed")
 	}
-	if !formResourceTestSameJSON(p.field("settings_json"), target) {
-		t.Fatal("state does not match updated settings")
+	target := `{"isClosed":true}`
+	result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, questions: map[string]string{"q1": "New"}})
+	if formResourceTestHasErrors(result.Diagnostics) || api.questions["q1"] != "New" {
+		t.Fatal("settings and question update failed")
+	}
+	if len(api.lastSettings) != 1 || api.lastSettings["isClosed"] != true {
+		t.Fatalf("patch after a question update carried settings = %v", api.lastSettings)
 	}
 }
 
 func formResourceTestReviewSuite(t *testing.T) {
+	t.Run("patch_requested_settings_only", formResourceTestPatchRequestedSettingsOnly)
 	t.Run("password", formResourceTestPasswordReview)
 	t.Run("title_failure", formResourceTestTitleFailureBeforePublish)
 	t.Run("drift", formResourceTestReviewDrift)

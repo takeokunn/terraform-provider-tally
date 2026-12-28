@@ -172,13 +172,17 @@ func formResourceTestSettingsUpdates(t *testing.T) {
 				return
 			}
 			if mode == "replace" {
-				if !formResourceTestHasErrors(result.Diagnostics) || api.settings["language"] != "fr" || api.settings["isClosed"] != true {
-					t.Fatal("replacement did not preserve non-password settings or detect password-key loss")
+				text := formResourceTestDiagnosticText(result.Diagnostics)
+				if !formResourceTestHasErrors(result.Diagnostics) || !strings.Contains(text, "Unmanaged settings changed") || !strings.Contains(text, "language") {
+					t.Fatal("replacement loss of an unmanaged setting was not diagnosed")
 				}
-				if _, present := api.lastSettings["password"]; present {
-					t.Fatal("unchanged password was sent")
+				if !reflect.DeepEqual(api.lastSettings, map[string]any{"isClosed": true}) {
+					t.Fatalf("patch settings = %v", api.lastSettings)
 				}
 				return
+			}
+			if !reflect.DeepEqual(api.lastSettings, map[string]any{"isClosed": true}) {
+				t.Fatalf("patch settings = %v", api.lastSettings)
 			}
 			if formResourceTestHasErrors(result.Diagnostics) || api.settings["isClosed"] != true || api.settings["language"] != "fr" {
 				t.Fatal("settings update did not preserve unmanaged values")
@@ -227,16 +231,38 @@ func formResourceTestPasswordUpdates(t *testing.T) {
 	}
 	version := int64(1)
 	updated := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, password: &secret, version: &version})
+	text := formResourceTestDiagnosticText(updated.Diagnostics)
+	if !formResourceTestHasErrors(updated.Diagnostics) || !strings.Contains(text, "Unmanaged settings changed") || !strings.Contains(text, "language") || api.settings["password"] != secret {
+		t.Fatal("password update on a replacing API did not diagnose the lost setting")
+	}
+	if !reflect.DeepEqual(api.lastSettings, map[string]any{"isClosed": true, "password": secret}) {
+		t.Fatal("password patch carried keys that were not requested")
+	}
+	if bytes.Contains(updated.NewState.MsgPack, []byte(secret)) || strings.Contains(text, secret) {
+		t.Fatal("password appeared in state or diagnostics")
+	}
+
+	api = &formResourceTestAPI{}
+	p = formResourceTestNew(t, api)
+	p.apply(blocks, "DRAFT")
+	api.settings = map[string]any{"password": "old-password-value", "language": "fr", "isClosed": false}
+	updated = formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, password: &secret, version: &version})
 	if formResourceTestHasErrors(updated.Diagnostics) || api.settings["password"] != secret || api.settings["language"] != "fr" {
 		t.Fatal("password and settings were not updated")
+	}
+	if !reflect.DeepEqual(api.lastSettings, map[string]any{"isClosed": true, "password": secret}) {
+		t.Fatal("password patch carried keys that were not requested")
 	}
 	if bytes.Contains(p.state.MsgPack, []byte(secret)) || bytes.Contains(p.state.JSON, []byte(secret)) || strings.Contains(formResourceTestDiagnosticText(updated.Diagnostics), secret) {
 		t.Fatal("password appeared in state or diagnostics")
 	}
 	version = 2
 	cleared := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, clear: true, version: &version})
-	if formResourceTestHasErrors(cleared.Diagnostics) || api.settings["password"] != nil {
+	if formResourceTestHasErrors(cleared.Diagnostics) || api.settings["password"] != nil || api.settings["language"] != "fr" {
 		t.Fatal("password clear was not applied")
+	}
+	if !reflect.DeepEqual(api.lastSettings, map[string]any{"isClosed": true, "password": nil}) {
+		t.Fatal("password clear carried keys that were not requested")
 	}
 }
 
