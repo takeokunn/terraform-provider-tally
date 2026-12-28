@@ -20,4 +20,4 @@ provider "tally" {}
 The API has a nominal limit of 100 requests per minute. Avoid concurrent changes to the same objects.
 See [the provider guide](docs/index.md) for recovery and usage notes.
 
-The project is licensed under MPL-2.0.
+MPL-2.0 was selected as the project license on 2026-12-28.

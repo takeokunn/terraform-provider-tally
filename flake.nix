@@ -24,7 +24,7 @@
             chmod -R u+w source
             cd source
             export HOME="$TMPDIR" GOCACHE="$TMPDIR/cache" GOPATH="$TMPDIR/go"
-            export GOPROXY="file://${provider.goModules}" GOSUMDB=off GOFLAGS=-mod=mod
+            export GOPROXY="file://${provider.goModules}" GOSUMDB=off GOFLAGS=-mod=mod CGO_ENABLED=0
             go vet ./...
             touch "$out"
           '';
@@ -41,7 +41,7 @@
           pkgs = import nixpkgs { inherit system; config.allowUnfree = true; };
           verify = pkgs.writeShellApplication {
             name = "verify-release";
-            runtimeInputs = with pkgs; [ bash coreutils curl gnupg jq terraform unzip ];
+            runtimeInputs = with pkgs; [ coreutils curl gawk gnugrep gnupg jq terraform ];
             text = builtins.readFile ./scripts/verify-release.sh;
           };
         in { verify-release = { type = "app"; program = "${verify}/bin/verify-release"; }; });
