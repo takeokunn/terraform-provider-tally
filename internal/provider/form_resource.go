@@ -53,11 +53,11 @@ func (r *formResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 		"template_id":       schema.StringAttribute{Optional: true},
 		"status":            schema.StringAttribute{Optional: true, Computed: true},
 		"blocks_json":       schema.StringAttribute{Optional: true, Computed: true, CustomType: formResourceJSONType{}},
-		"settings_json":     schema.StringAttribute{Optional: true, CustomType: formResourceJSONType{}, Description: "Managed settings as JSON. Removing a key stops managing it. If a managed key disappears from the API, remove it from configuration and apply with -refresh=false. Changes made outside Terraform between read and update may be overwritten."},
+		"settings_json":     schema.StringAttribute{Optional: true, CustomType: formResourceJSONType{}, Description: "Managed settings as JSON. Removing a key stops managing it. For a form with a password, change password_version and provide password_wo when updating settings. If a managed key disappears from the API, remove it from configuration and apply with -refresh=false. Changes made outside Terraform between read and update may be overwritten."},
 		"question_titles":   schema.MapAttribute{Optional: true, ElementType: types.StringType},
 		"password_wo":       schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true, Description: "Form password. This value is not stored in state; change password_version to update it."},
 		"password_clear_wo": schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Set to true with a changed password_version to clear the password."},
-		"password_version":  schema.Int64Attribute{Optional: true, Description: "Set an integer with a password. Change it with a new password or the clear flag to update it."},
+		"password_version":  schema.Int64Attribute{Optional: true, Description: "Set an integer with a password. Change it with password_wo or the clear flag to update it, including when updating settings on a password-protected form."},
 	}}
 }
 func (r *formResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -444,6 +444,8 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	} else {
 		m.Name = types.StringNull()
 	}
+	passwordVersion := m.PasswordVersion
+	m.PasswordVersion = types.Int64Null()
 	m.Password = types.StringNull()
 	m.PasswordClear = types.BoolNull()
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
@@ -457,7 +459,19 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	created, err := r.fetch(ctx, result.ID)
 	if err != nil || created.WorkspaceID != m.WorkspaceID.ValueString() || created.Status != m.Status.ValueString() || (title != nil && *created.Name != *title) || !formResourceJSONEqual(string(created.Blocks), m.Blocks.ValueString()) || !formResourceSettingsMatch(m.Settings, created.Settings) {
 		resp.Diagnostics.AddError("Unable to verify created form", "Check the ID in Terraform state and the form in Tally. If the form should remain managed, run terraform untaint before retrying.")
+		return
 	}
+	if passwordChange {
+		var settings map[string]json.RawMessage
+		if json.Unmarshal(created.Settings, &settings) == nil {
+			if value, present := settings["password"]; present && strings.TrimSpace(string(value)) == "null" {
+				resp.Diagnostics.AddError("Unable to verify created form", "The password was not retained. Check the form in Tally and run terraform untaint before retrying.")
+				return
+			}
+		}
+	}
+	m.PasswordVersion = passwordVersion
+	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func formResourceNotFound(err error) bool {
 	var e *tally.Error

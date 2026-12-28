@@ -25,44 +25,50 @@ const formResourceTestInput = `{"uuid":"22222222-2222-4222-8222-222222222222","t
 const formResourceTestTitleWithReference = `{"uuid":"11111111-1111-4111-8111-111111111111","type":"FORM_TITLE","groupUuid":"11111111-1111-4111-8111-111111111111","groupType":"FORM_TITLE","payload":{"title":"Example","mentions":[{"uuid":"44444444-4444-4444-8444-444444444444","field":{"uuid":"22222222-2222-4222-8222-222222222222","type":"INPUT_FIELD","questionType":"INPUT_TEXT","blockGroupUuid":"22222222-2222-4222-8222-222222222222","title":"Field"}}]}}`
 
 type formResourceTestAPI struct {
-	exists            bool
-	denied            bool
-	status            string
-	name              string
-	blocks            []any
-	settings          map[string]any
-	calls             []string
-	badCreate         bool
-	badRead           bool
-	wrongReadID       bool
-	badUpdate         bool
-	deleteMissing     bool
-	deleteStatus      int
-	createdFolder     string
-	createdTemplate   string
-	failMethod        string
-	failStatus        int
-	failures          int
-	alterCreate       bool
-	ignoreBlocks      bool
-	wrongUpdateID     bool
-	settingsMode      string
-	nullMode          string
-	questions         map[string]string
-	questionMode      string
-	questionPatches   int
-	failQuestionAt    int
-	questionStatus    int
-	questionAbsent    bool
-	questionDuplicate bool
-	questionDeleted   map[string]bool
-	questionNoTitle   map[string]bool
-	questionWrongForm bool
-	hasDraftBlocks    bool
-	blockMode         string
-	hidePassword      bool
-	fault             string
-	patchSeen         bool
+	exists                bool
+	denied                bool
+	status                string
+	name                  string
+	blocks                []any
+	settings              map[string]any
+	calls                 []string
+	badCreate             bool
+	badRead               bool
+	wrongReadID           bool
+	badUpdate             bool
+	deleteMissing         bool
+	deleteStatus          int
+	createdFolder         string
+	createdTemplate       string
+	failMethod            string
+	failStatus            int
+	failures              int
+	alterCreate           bool
+	ignoreBlocks          bool
+	wrongUpdateID         bool
+	settingsMode          string
+	nullMode              string
+	questions             map[string]string
+	questionMode          string
+	questionPatches       int
+	failQuestionAt        int
+	questionStatus        int
+	questionAbsent        bool
+	questionDuplicate     bool
+	questionDeleted       map[string]bool
+	questionNoTitle       map[string]bool
+	questionWrongForm     bool
+	hasDraftBlocks        bool
+	blockMode             string
+	hidePassword          bool
+	fault                 string
+	patchSeen             bool
+	ignoreCreatePassword  bool
+	ignorePasswordUpdate  bool
+	wrongQuestionForm     bool
+	lastSettings          map[string]any
+	createPasswordPresent bool
+	changeLanguageOnPatch bool
 }
 
 func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -105,6 +111,10 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				a.blocks[0], a.blocks[1] = a.blocks[1], a.blocks[0]
 			}
 			a.settings = body.Settings
+			_, a.createPasswordPresent = body.Settings["password"]
+			if a.ignoreCreatePassword && a.settings != nil {
+				a.settings["password"] = nil
+			}
 			a.createdFolder, a.createdTemplate = body.Folder, body.Template
 			for _, raw := range a.blocks {
 				block := raw.(map[string]any)
@@ -197,11 +207,17 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			a.questions[id] = body.Title
 			a.patchSeen = true
 			value = map[string]any{"id": id, "formId": "form1", "title": body.Title}
+			if a.wrongQuestionForm {
+				value.(map[string]any)["formId"] = "wrong"
+			}
 			if a.fault == "wrong-id" {
 				value = map[string]any{"id": "wrong"}
 			}
 			if a.questionMode == "mention" {
 				a.settings["styles"] = map[string]any{"mention": map[string]any{"title": body.Title}}
+			}
+			if a.questionMode == "drop-language" {
+				delete(a.settings, "language")
 			}
 			if a.questionMode == "blocks" {
 				for _, raw := range a.blocks {
@@ -246,6 +262,13 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				if json.Unmarshal(settings, &requested) != nil || requested == nil {
 					return nil, fmt.Errorf("invalid settings")
 				}
+				a.lastSettings = make(map[string]any, len(requested))
+				for key, item := range requested {
+					a.lastSettings[key] = item
+				}
+				if a.ignorePasswordUpdate {
+					delete(requested, "password")
+				}
 				if a.settingsMode != "ignore" {
 					if a.settingsMode == "replace" || a.settings == nil {
 						a.settings = map[string]any{}
@@ -263,6 +286,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				}
 			} else if a.settingsMode == "drop-omitted" {
 				a.settings = map[string]any{}
+			}
+			if a.changeLanguageOnPatch {
+				a.settings["language"] = "de"
 			}
 			if req.URL.Path == "/forms/form1" {
 				value = map[string]any{"id": "form1"}

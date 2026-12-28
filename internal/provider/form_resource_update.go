@@ -166,7 +166,7 @@ func formResourcePasswordAction(m formResourceModel, old *formResourceModel) (bo
 	return false, nil, nil
 }
 
-func formResourcePatchSettings(remote map[string]json.RawMessage, target map[string]json.RawMessage, m formResourceModel, passwordChange bool, password any) (map[string]any, error) {
+func formResourcePatchSettings(remote map[string]json.RawMessage, target map[string]json.RawMessage, passwordChange bool, password any) (map[string]any, error) {
 	result := make(map[string]any, len(remote)+len(target)+1)
 	for key, value := range remote {
 		if key != "password" {
@@ -187,19 +187,14 @@ func formResourcePatchSettings(remote map[string]json.RawMessage, target map[str
 		result["password"] = password
 		return result, nil
 	}
-	if !m.Password.IsNull() && !m.Password.IsUnknown() && (m.PasswordClear.IsNull() || !m.PasswordClear.ValueBool()) {
-		result["password"] = m.Password.ValueString()
-		return result, nil
-	}
 	value, present := remote["password"]
 	if !present || strings.TrimSpace(string(value)) != "null" {
-		return nil, errors.New("a password value is required to preserve the existing password")
+		return nil, errors.New("change password_version and supply password_wo or password_clear_wo to update settings safely")
 	}
-	result["password"] = nil
 	return result, nil
 }
 
-func formResourceUnmanagedChanges(before, after map[string]json.RawMessage, managed map[string]json.RawMessage, wroteSettings bool) (bool, []string) {
+func formResourceUnmanagedChanges(before, after map[string]json.RawMessage, managed map[string]json.RawMessage, wroteSettings bool) ([]string, []string) {
 	keys := map[string]bool{}
 	for key := range before {
 		keys[key] = true
@@ -207,7 +202,7 @@ func formResourceUnmanagedChanges(before, after map[string]json.RawMessage, mana
 	for key := range after {
 		keys[key] = true
 	}
-	var warnings []string
+	var errors, warnings []string
 	for key := range keys {
 		if _, ok := managed[key]; ok {
 			continue
@@ -218,12 +213,14 @@ func formResourceUnmanagedChanges(before, after map[string]json.RawMessage, mana
 			continue
 		}
 		if wroteSettings || (key == "password" && !hasA && hasB) || (hasA && !hasB) || (hasA && hasB && strings.TrimSpace(string(b)) == "null" && strings.TrimSpace(string(a)) != "null") {
-			return true, nil
+			errors = append(errors, key)
+			continue
 		}
 		warnings = append(warnings, key)
 	}
 	sort.Strings(warnings)
-	return false, warnings
+	sort.Strings(errors)
+	return errors, warnings
 }
 
 func formResourceQuestionProjection(target map[string]string, remote map[string]formResourceQuestion) (map[string]string, []string, error) {

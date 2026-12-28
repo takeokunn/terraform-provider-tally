@@ -133,7 +133,8 @@ func formResourceTestUpdateMatrix(t *testing.T) {
 				if mask&1 != 0 && (api.settings["closeMessageTitle"] != nil || !formResourceTestSameJSON(p.field("settings_json"), target)) {
 					t.Fatal("managed settings differ")
 				}
-				if api.settings["language"] != "fr" || (passwordMode == "null" && api.settings["password"] != nil) || (passwordMode != "null" && api.settings["password"] != "existing") {
+				passwordValue, passwordPresent := api.settings["password"]
+				if api.settings["language"] != "fr" || (passwordMode == "null" && (!passwordPresent || passwordValue != nil)) || (passwordMode != "null" && (!passwordPresent || passwordValue != "existing")) {
 					t.Fatal("unmanaged settings changed on success")
 				}
 				if mask&8 != 0 && (api.questions["q1"] != "New" || api.questions["outside"] != "Untouched") {

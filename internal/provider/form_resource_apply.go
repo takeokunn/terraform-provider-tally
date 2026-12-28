@@ -38,7 +38,7 @@ func formResourcePatchBody(m, old formResourceModel, current formResourceAPI, se
 			if err != nil {
 				return "", nil, err
 			}
-			merged, err := formResourcePatchSettings(remote, settings, m, passwordChange, password)
+			merged, err := formResourcePatchSettings(remote, settings, passwordChange, password)
 			if err != nil {
 				return "", nil, err
 			}
@@ -217,8 +217,8 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 			}
 		}
 		bad, warnings := formResourceUnmanagedChanges(beforeSettings, refreshedSettings, targetSettings, false)
-		if bad {
-			resp.Diagnostics.AddError("Unmanaged settings changed", "Refresh and review the form before applying again.")
+		if len(bad) > 0 {
+			resp.Diagnostics.AddError("Unmanaged settings changed", "The following settings changed: "+strings.Join(bad, ", ")+". Refresh and review the form before applying again.")
 			return
 		}
 		if len(warnings) > 0 {
@@ -301,13 +301,16 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	projected, missing, err := formResourceObserved(ctx, plan, observed, afterQuestions, targetQuestions)
 	if err != nil {
+		if len(badUnmanaged) > 0 {
+			resp.Diagnostics.AddError("Unmanaged settings changed", "The following settings changed: "+strings.Join(badUnmanaged, ", ")+".")
+		}
 		resp.Diagnostics.AddError("Verify update failed", "A managed value is missing from the observed form. Refresh before retrying.")
 		return
 	}
 	if len(missing) > 0 {
 		resp.Diagnostics.AddWarning("Questions no longer available", "The following question IDs were removed from state: "+strings.Join(missing, ", "))
 	}
-	mismatch := badUnmanaged || observed.Status != plan.Status.ValueString() || (blocksConfigured && !formResourceJSONEqual(string(observed.Blocks), plan.Blocks.ValueString())) || (title != nil && blocksConfigured && *observed.Name != *title) || !formResourceSettingsMatch(plan.Settings, observed.Settings) || len(missing) > 0
+	mismatch := len(badUnmanaged) > 0 || observed.Status != plan.Status.ValueString() || (blocksConfigured && !formResourceJSONEqual(string(observed.Blocks), plan.Blocks.ValueString())) || (title != nil && blocksConfigured && *observed.Name != *title) || !formResourceSettingsMatch(plan.Settings, observed.Settings) || len(missing) > 0
 	for id, wanted := range targetQuestions {
 		q, ok := afterQuestions[id]
 		if !ok || q.IsDeleted || q.Title == nil || *q.Title != wanted {
@@ -329,6 +332,9 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if mismatch {
 		projected.PasswordVersion = old.PasswordVersion
 		resp.Diagnostics.Append(resp.State.Set(ctx, &projected)...)
+		if len(badUnmanaged) > 0 {
+			resp.Diagnostics.AddError("Unmanaged settings changed", "The following settings changed: "+strings.Join(badUnmanaged, ", ")+".")
+		}
 		resp.Diagnostics.AddError("Form does not match the plan", "Review the observed state and align the configuration before applying again.")
 		return
 	}

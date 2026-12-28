@@ -171,6 +171,15 @@ func formResourceTestSettingsUpdates(t *testing.T) {
 				}
 				return
 			}
+			if mode == "replace" {
+				if !formResourceTestHasErrors(result.Diagnostics) || api.settings["language"] != "fr" || api.settings["isClosed"] != true {
+					t.Fatal("replacement did not preserve non-password settings or detect password-key loss")
+				}
+				if _, present := api.lastSettings["password"]; present {
+					t.Fatal("unchanged password was sent")
+				}
+				return
+			}
 			if formResourceTestHasErrors(result.Diagnostics) || api.settings["isClosed"] != true || api.settings["language"] != "fr" {
 				t.Fatal("settings update did not preserve unmanaged values")
 			}
@@ -509,7 +518,7 @@ func formResourceTestQuestionPublishOrder(t *testing.T) {
 }
 
 func formResourceTestSettingsAfterQuestionSideEffect(t *testing.T) {
-	api := &formResourceTestAPI{questionMode: "mention", settingsMode: "replace"}
+	api := &formResourceTestAPI{questionMode: "mention", settingsMode: "merge"}
 	p := formResourceTestNew(t, api)
 	p.apply("["+formResourceTestTitle+"]", "DRAFT")
 	api.settings = map[string]any{"password": nil, "closeMessageTitle": "old", "styles": map[string]any{"mention": map[string]any{"title": "Old"}}}
@@ -549,4 +558,5 @@ func formResourceTestUpdateSuite(t *testing.T) {
 	t.Run("question_publish_order", formResourceTestQuestionPublishOrder)
 	t.Run("settings_after_question", formResourceTestSettingsAfterQuestionSideEffect)
 	t.Run("matrix", formResourceTestUpdateMatrix)
+	t.Run("review", formResourceTestReviewSuite)
 }
