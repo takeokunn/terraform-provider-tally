@@ -672,6 +672,66 @@ def resource_failures(tf, work, name, mode, binary):
             kept = first.returncode == 1 and state[0] is None and unverified and methods == ["POST", "POST"] and second.returncode == 1
             report("create, " + label, kept, start, summary(first), f"state={state}", f"next apply {summary(second)}", f"state={managed()}")
 
+        # The recovery steps of docs/index.md.
+        import_id = {"workspace": "{}", "folder": "work1/{}", "webhook": "form1/{}", "invite": "org1/{}"}
+        address = f"tally_{name}.example"
+
+        def adopt(object_id):
+            write_config(directory, config(before))
+            tf_run(tf, directory, env, "import", "-input=false", address, import_id[name].format(object_id))
+            result = tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(0, 2))
+            return result.returncode == 0 and managed()[0] == object_id
+
+        def recovery(label, fault, present=True, identified=True):
+            start = reset()
+            api.fault = after("POST", fault)
+            apply()
+            api.fault = None
+            unverified = marked()
+            object_id = managed()[0] if identified else api.invite["id"]
+            stopped = refused(apply())
+            shown = tf_run(tf, directory, env, "show").stdout
+            tf_run(tf, directory, env, "state", "rm", address)
+            if present:
+                recovered = adopt(object_id)
+            else:
+                setattr(api, name, None)
+                recovered = apply().returncode == 0 and not marked()
+                recovered = recovered and tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(0, 2)).returncode == 0
+            posts = [line.split()[0] for line in writes(start)]
+            kept = unverified and stopped and recovered and posts == ["POST"] * (1 if present else 2) and (not identified or object_id.encode() in shown)
+            report("recovery, " + label, kept, start, f"state={managed()}")
+
+        def recovery_unlisted(label):
+            # Applying again while the invitation is still unlisted sends it a second time.
+            start = reset()
+            api.fault = after("POST", hide_invite)
+            apply()
+            tf_run(tf, directory, env, "state", "rm", address)
+            apply()
+            api.fault = None
+            kept = writes(start) == ["POST /organizations/org1/invites"] * 2
+            report("recovery, " + label, kept, start, f"state={managed()}")
+
+        def recovery_without_refresh(label, fault, entries, listed=True):
+            start = reset()
+            write_config(directory, config(before).removesuffix("}\n") + "  lifecycle {\n    create_before_destroy = true\n  }\n}\n")
+            api.fault = after("POST", fault)
+            apply()
+            if listed:
+                api.fault = None
+            tf_run(tf, directory, env, "apply", "-refresh=false", "-input=false", "-auto-approve", allowed=(1,))
+            api.fault = None
+            found = len(json.loads((directory / "terraform.tfstate").read_text())["resources"][0]["instances"])
+            shown = tf_run(tf, directory, env, "show").stdout
+            object_id = managed()[0] if listed else api.invite["id"]
+            tf_run(tf, directory, env, "state", "rm", address)
+            removed = instance() is None
+            recovered = adopt(object_id)
+            posts = [line.split()[0] for line in writes(start)]
+            kept = found == entries and (b"deposed" in shown) == (entries == 2) and removed and recovered and posts == ["POST"] * entries
+            report("recovery, " + label, kept, start, f"entries={found}", f"state={managed()}")
+
         def lost_unlisted(label):
             # The first response is lost and the invitation stays absent from both lists.
             start = reset()
@@ -730,6 +790,16 @@ def resource_failures(tf, work, name, mode, binary):
                 for status, body in ((200, {}), (202, None)):
                     accepted(f"response status {status}", status, body, True)
                     accepted(f"response status {status}, absent from both lists", status, body, False)
+        if mode == "null" and name != "form":
+            recovery("verification failed", denied)
+            recovery("verification failed, object absent", denied, present=False)
+            if name != "invite":
+                recovery_without_refresh("create_before_destroy, refresh=false", denied, 2)
+            else:
+                recovery("organization list denied", deny(), identified=False)
+                recovery_unlisted("applied again while unlisted")
+                recovery_without_refresh("create_before_destroy, refresh=false, listed", denied, 1)
+                recovery_without_refresh("create_before_destroy, refresh=false, absent from both lists", hide_invite, 2, listed=False)
         if name == "form":
             start = reset()
             write_config(directory, form_config(password=True))

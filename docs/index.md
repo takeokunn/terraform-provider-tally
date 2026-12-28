@@ -12,15 +12,36 @@ While a resource's `creation_unverified` attribute is true, the provider refuses
 
 ### The creation result is unknown
 
-If the error leaves no ID in state, find out whether the object exists in Tally. Import it if it does; otherwise apply again.
+If the error leaves nothing in state, find out whether the object exists in Tally before you apply again. Import it if it does; otherwise apply again.
+
+An invitation that is missing from the list may only be late. If you apply again while it is still not listed, the recipient gets a second email.
+
+An invitation can also stay in state with `creation_unverified` true and no ID. `terraform apply` does not send it again; follow the steps in the next section.
 
 ### Verification failed for a workspace, folder, webhook, or invite
 
-Compare the object in Tally with the ID in state. `terraform untaint` does not lift the refusal. Follow the steps in the error message.
+`terraform untaint` does not lift the refusal. Recover as follows:
+
+1. Run `terraform show` and record the ID, if there is one.
+2. Find the object in Tally with the data source in the table below. Compare it with the ID and your configuration.
+3. Run `terraform state rm <address>`.
+4. If the object exists, run `terraform import <address> <import ID>`. If it does not, run `terraform apply` to create it.
+5. Run `terraform plan` and check the result before you apply anything.
+
+| Resource | Data source | Import ID |
+| --- | --- | --- |
+| `tally_workspace` | `tally_workspaces` | `workspace_id` |
+| `tally_folder` | `tally_folders` | `workspace_id/folder_id` |
+| `tally_webhook` | `tally_webhooks` | `form_id/webhook_id` |
+| `tally_invite` | `tally_invites` | `organization_id/invite_id` |
+
+For an invitation without an ID, take the ID from `tally_invites` by the recipient's address. If the invitation is not listed, wait and check again before you apply: applying while it is not listed yet sends a second email.
+
+With `create_before_destroy` and `-refresh=false`, an apply can leave two entries for one address in state: the unverified object and its replacement. This happens for a workspace, folder, or webhook, and for an invitation that is still not listed. A listed invitation is not sent again and keeps one entry. `terraform state rm` removes both entries. First record both IDs, where there are any, from `terraform show`. After removing them, import the object you keep and delete the other in Tally if you no longer need it.
 
 ### Verification failed for a form
 
-The provider refuses to delete a form whose creation was never verified, even after `terraform untaint`. Check whether the form with the ID in state exists in Tally, then run `terraform state rm <address>`. If the form exists, run `terraform import <address> <id>`. If it does not, run `terraform apply` to create it.
+The provider refuses to read, update, or delete a form whose creation was never verified, even after `terraform untaint`. Check whether the form with the ID in state exists in Tally, then run `terraform state rm <address>`. If the form exists, run `terraform import <address> <id>`. If it does not, run `terraform apply` to create it.
 
 With `create_before_destroy` and `-refresh=false`, an apply creates the replacement before the provider refuses the deletion. In that case `terraform state rm` removes both forms from state. First record both IDs from `terraform show`. After removing them, import the form you keep and delete the other in Tally if you no longer need it.
 
