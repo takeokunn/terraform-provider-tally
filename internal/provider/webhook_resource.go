@@ -115,13 +115,12 @@ func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bo
 	if m.FormID.IsNull() || m.FormID.IsUnknown() || !webhookResourceIDPattern.MatchString(m.FormID.ValueString()) || m.URL.IsNull() || m.URL.IsUnknown() || m.Events.IsNull() || m.Events.IsUnknown() || m.Enabled.IsNull() || m.Enabled.IsUnknown() {
 		return nil, fmt.Errorf("Required attributes must be known and valid.")
 	}
-	u, err := url.Parse(m.URL.ValueString())
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(m.URL.ValueString()) > 2048 {
-		return nil, fmt.Errorf("URL must be HTTPS without credentials.")
+	if err := webhookResourceCheckURL(m.URL.ValueString()); err != nil {
+		return nil, err
 	}
-	var events []string
-	if d := m.Events.ElementsAs(ctx, &events, false); d.HasError() || len(events) != 1 || events[0] != "FORM_RESPONSE" {
-		return nil, fmt.Errorf("event_types must contain FORM_RESPONSE.")
+	events, err := webhookResourceEvents(ctx, m.Events)
+	if err != nil {
+		return nil, err
 	}
 	if create && !m.Enabled.ValueBool() {
 		return nil, fmt.Errorf("A new webhook must be enabled.")
@@ -132,7 +131,7 @@ func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bo
 	if (!m.Secret.IsNull() && m.SecretVersion.IsNull()) || (!m.Headers.IsNull() && m.HeadersVersion.IsNull()) {
 		return nil, fmt.Errorf("Secret values require a version.")
 	}
-	if !m.Secret.IsNull() && (m.Secret.ValueString() == "" || m.Secret.ValueString() == "********") {
+	if !m.Secret.IsNull() && !webhookResourceSecretValid(m.Secret.ValueString()) {
 		return nil, fmt.Errorf("The signing secret is invalid.")
 	}
 	if (m.SecretClear.ValueBool() && !m.Secret.IsNull()) || (m.HeadersClear.ValueBool() && !m.Headers.IsNull()) {
@@ -155,6 +154,37 @@ func webhookResourceInput(ctx context.Context, m webhookResourceModel, create bo
 	return body, nil
 }
 
+func webhookResourceCheckURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(raw) > 2048 {
+		return fmt.Errorf("URL must be HTTPS without credentials.")
+	}
+	return nil
+}
+
+func webhookResourceEvents(ctx context.Context, input types.Set) ([]string, error) {
+	var events []string
+	if d := input.ElementsAs(ctx, &events, false); d.HasError() || len(events) != 1 || events[0] != "FORM_RESPONSE" {
+		return nil, fmt.Errorf("event_types must contain FORM_RESPONSE.")
+	}
+	return events, nil
+}
+
+func webhookResourceSecretValid(secret string) bool { return secret != "" && secret != "********" }
+
+func webhookResourceHeaderValid(name, value string, seen map[string]bool) bool {
+	if !webhookResourceHeaderPattern.MatchString(name) || seen[strings.ToLower(name)] || value == "********" {
+		return false
+	}
+	for _, ch := range value {
+		if (ch < 0x20 && ch != '\t') || ch == 0x7f {
+			return false
+		}
+	}
+	seen[strings.ToLower(name)] = true
+	return true
+}
+
 func webhookResourceHeaderValues(ctx context.Context, input types.Map) (map[string]string, error) {
 	var values map[string]string
 	if d := input.ElementsAs(ctx, &values, false); d.HasError() {
@@ -165,15 +195,9 @@ func webhookResourceHeaderValues(ctx context.Context, input types.Map) (map[stri
 	}
 	seen := map[string]bool{}
 	for name, value := range values {
-		if !webhookResourceHeaderPattern.MatchString(name) || seen[strings.ToLower(name)] || value == "********" {
+		if !webhookResourceHeaderValid(name, value, seen) {
 			return nil, fmt.Errorf("Invalid header name or value.")
 		}
-		for _, ch := range value {
-			if (ch < 0x20 && ch != '\t') || ch == 0x7f {
-				return nil, fmt.Errorf("Invalid header name or value.")
-			}
-		}
-		seen[strings.ToLower(name)] = true
 	}
 	return values, nil
 }
