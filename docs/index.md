@@ -1,6 +1,6 @@
 # Tally provider
 
-Set `TALLY_API_KEY` in the environment. The API key must use Tally API version 2025-02-01 or later; the provider does not send a `tally-version` header. Terraform 1.11 or later is required.
+Set `TALLY_API_KEY` in the environment. The API key must use Tally API version 2025-02-01 or later; the provider does not send a `tally-version` header. Terraform 1.11 or later is required. Terraform 1.11.0 fails to plan a value marked both `ephemeral` and `sensitive`; use 1.11.1 or later, or omit `sensitive` on ephemeral variables.
 
 Names with leading or trailing whitespace are rejected. `allow_children_move` also applies to forms within a folder being moved.
 

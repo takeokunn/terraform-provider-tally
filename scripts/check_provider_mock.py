@@ -4,6 +4,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 
+class MockServer(ThreadingHTTPServer):
+    # Terraform connects in parallel; the default backlog of 5 drops connections.
+    request_queue_size = 128
+
+
 class MockAPI:
     def __init__(self, key, secret):
         self.key = key
@@ -183,7 +188,7 @@ class MockAPI:
 
             do_GET = do_POST = do_PATCH = do_DELETE = dispatch
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = MockServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         return f"http://127.0.0.1:{self.server.server_port}"

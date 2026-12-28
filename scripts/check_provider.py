@@ -321,7 +321,7 @@ def lifecycle(tf, work, api, url, binary, name, initial, changes, import_id, dri
 
 
 def ephemeral_variable(name):
-    return f'variable "{name}" {{\n  type = string\n  sensitive = true\n  ephemeral = true\n}}\n'
+    return f'variable "{name}" {{\n  type = string\n  ephemeral = true\n}}\n'
 
 
 def form_config(status="DRAFT", extra_block=False, question=False, password=False):
