@@ -1,0 +1,45 @@
+# tally_form resource
+
+Manage a Tally form.
+
+## Example
+
+This example uses an input variable supplied by the calling configuration.
+
+```hcl
+resource "tally_form" "example" {
+  workspace_id = var.workspace_id
+  blocks_json = jsonencode([{
+    uuid      = "11111111-1111-4111-8111-111111111111"
+    type      = "FORM_TITLE"
+    groupUuid = "11111111-1111-4111-8111-111111111111"
+    groupType = "FORM_TITLE"
+    payload   = { title = "Example" }
+  }])
+}
+```
+
+The title in `blocks_json` supplies the name. A new form defaults to DRAFT. `folder_id` and `template_id` are creation-only. `settings_json` must not contain a password. Set `password_version` with `password_wo`; change the version and provide `password_wo` or `password_clear_wo` to change it. Updating settings on a password-protected form also requires a changed version and the password or clear flag. A removed settings key is no longer managed.
+
+## Attributes
+
+| Name | Type | Mode |
+| --- | --- | --- |
+| `id` | string | computed |
+| `name` | string | computed |
+| `workspace_id` | string | optional, computed |
+| `folder_id` | string | optional |
+| `template_id` | string | optional |
+| `status` | string | optional, computed |
+| `blocks_json` | string | optional, computed |
+| `settings_json` | string | optional |
+| `question_titles` | map | optional |
+| `password_wo` | string | optional, write-only |
+| `password_clear_wo` | bool | optional, write-only |
+| `password_version` | int64 | optional |
+
+## Import
+
+```shell
+terraform import tally_form.example form_id
+```

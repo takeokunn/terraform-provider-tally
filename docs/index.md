@@ -8,4 +8,4 @@ If a folder was deleted outside Terraform, remove its stale state entry with `te
 
 Deleting the last webhook can affect the integration itself. API requests are subject to Tally's nominal limit of 100 requests per minute.
 
-Resource and data source reference pages will be added when their schemas are integrated.
+The `resources` and `data-sources` directories contain type references and examples. Each resource reference includes its import format.
