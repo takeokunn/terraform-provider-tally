@@ -23,3 +23,32 @@ func TestResponseRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestFormPasswordRedaction(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`{"settings":{"password":null}}`, `"password":null`},
+		{`{"settings":{"password":"hidden-value"}}`, `"settings":{}`},
+		{`{"settings":{}}`, `"settings":{}`},
+	} {
+		out, err := redactResponse(GetForm, []byte(tc.input))
+		if err != nil || !strings.Contains(string(out), tc.want) || strings.Contains(string(out), "hidden-value") {
+			t.Fatal("form password redaction failed")
+		}
+	}
+}
+
+func TestWebhookHeaderPresence(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+		absent      bool
+	}{
+		{`{"webhooks":[{"id":"a"}]}`, `"httpHeaders"`, true},
+		{`{"webhooks":[{"id":"a","httpHeaders":null}]}`, `"httpHeaders":null`, false},
+		{`{"webhooks":[{"id":"a","httpHeaders":[]}]}`, `"httpHeaders":[]`, false},
+	} {
+		out, err := redactResponse(ListWebhooks, []byte(tc.input))
+		if err != nil || strings.Contains(string(out), tc.want) == tc.absent {
+			t.Fatalf("header presence was not retained: %s %v", out, err)
+		}
+	}
+}

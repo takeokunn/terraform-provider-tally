@@ -34,6 +34,41 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
+func TestExpectedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status, expected int
+		fail             bool
+	}{{204, 204, false}, {200, 204, true}, {200, 0, false}, {201, 204, true}} {
+		client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = client.Do(context.Background(), Request{Operation: DeleteInvite, IDs: map[string]string{"organizationId": "org1", "inviteId": "invite1"}, ExpectedStatus: tc.expected}, nil)
+		if (err != nil) != tc.fail {
+			t.Fatalf("status %d expected %d: %v", tc.status, tc.expected, err)
+		}
+	}
+}
+
+func TestDeleteFormStatus(t *testing.T) {
+	for _, status := range []int{200, 201, 202, 204, 205} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.Do(context.Background(), Request{Operation: DeleteForm, IDs: map[string]string{"formId": "form1"}}, nil)
+			if (err == nil) != (status == http.StatusNoContent) {
+				t.Fatalf("status %d: %v", status, err)
+			}
+		})
+	}
+}
+
 func TestTransport(t *testing.T) {
 	const secret = dummyKey
 	for _, http2 := range []bool{false, true} {

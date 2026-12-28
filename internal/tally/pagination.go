@@ -26,6 +26,19 @@ type page struct {
 }
 
 func (c *Client) List(ctx context.Context, req Request) ([]json.RawMessage, error) {
+	return c.list(ctx, req, nil)
+}
+
+func (c *Client) ListWithMetadata(ctx context.Context, req Request) ([]json.RawMessage, json.RawMessage, error) {
+	var first json.RawMessage
+	items, err := c.list(ctx, req, &first)
+	if err != nil {
+		return nil, nil, err
+	}
+	return items, first, nil
+}
+
+func (c *Client) list(ctx context.Context, req Request, first *json.RawMessage) ([]json.RawMessage, error) {
 	if req.Query.Get("page") != "" || req.Query.Get("afterId") != "" {
 		return nil, &Error{Kind: Invalid}
 	}
@@ -46,9 +59,16 @@ func (c *Client) List(ctx context.Context, req Request) ([]json.RawMessage, erro
 	initialTotal := -1
 	for number := 1; number <= 100; number++ {
 		req.Query.Set("page", strconv.Itoa(number))
-		var p page
-		if err := c.Do(ctx, req, &p); err != nil {
+		var raw json.RawMessage
+		if err := c.Do(ctx, req, &raw); err != nil {
 			return nil, err
+		}
+		var p page
+		if json.Unmarshal(raw, &p) != nil {
+			return nil, &Error{Kind: Malformed}
+		}
+		if number == 1 && first != nil {
+			*first = raw
 		}
 		var batch []json.RawMessage
 		var total *int

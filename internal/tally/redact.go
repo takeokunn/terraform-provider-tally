@@ -1,6 +1,9 @@
 package tally
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 type submissionMetadata struct {
 	ID          string `json:"id"`
@@ -9,8 +12,15 @@ type submissionMetadata struct {
 	SubmittedAt string `json:"submittedAt,omitempty"`
 }
 
+type submissionTotalsMetadata struct {
+	All       *int `json:"all,omitempty"`
+	Completed *int `json:"completed,omitempty"`
+	Partial   *int `json:"partial,omitempty"`
+}
+
 type eventMetadata struct {
 	ID             string `json:"id"`
+	WebhookID      string `json:"webhookId,omitempty"`
 	EventType      string `json:"eventType,omitempty"`
 	DeliveryStatus string `json:"deliveryStatus,omitempty"`
 	StatusCode     *int   `json:"statusCode,omitempty"`
@@ -30,7 +40,37 @@ type webhookMetadata struct {
 	UpdatedAt          string   `json:"updatedAt,omitempty"`
 	HTTPHeaders        []struct {
 		Name string `json:"name"`
-	} `json:"httpHeaders,omitempty"`
+	} `json:"httpHeaders"`
+	headersPresent bool
+}
+
+func (w *webhookMetadata) UnmarshalJSON(data []byte) error {
+	type metadata webhookMetadata
+	var value metadata
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*w = webhookMetadata(value)
+	_, w.headersPresent = fields["httpHeaders"]
+	return nil
+}
+
+func (w webhookMetadata) MarshalJSON() ([]byte, error) {
+	type metadata webhookMetadata
+	data, err := json.Marshal(metadata(w))
+	if err != nil || w.headersPresent {
+		return data, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "httpHeaders")
+	return json.Marshal(fields)
 }
 
 func redactResponse(op Operation, data []byte) ([]byte, error) {
@@ -45,11 +85,11 @@ func redactResponse(op Operation, data []byte) ([]byte, error) {
 		return json.Marshal(value)
 	case ListSubmissions:
 		var value struct {
-			Page        json.RawMessage      `json:"page"`
-			Limit       json.RawMessage      `json:"limit"`
-			HasMore     json.RawMessage      `json:"hasMore"`
-			Totals      json.RawMessage      `json:"totalNumberOfSubmissionsPerFilter"`
-			Submissions []submissionMetadata `json:"submissions"`
+			Page        json.RawMessage           `json:"page"`
+			Limit       json.RawMessage           `json:"limit"`
+			HasMore     json.RawMessage           `json:"hasMore"`
+			Totals      *submissionTotalsMetadata `json:"totalNumberOfSubmissionsPerFilter"`
+			Submissions []submissionMetadata      `json:"submissions"`
 		}
 		if err := json.Unmarshal(data, &value); err != nil || value.Submissions == nil {
 			return nil, &Error{Kind: Malformed}
@@ -110,7 +150,9 @@ func redactResponse(op Operation, data []byte) ([]byte, error) {
 			if err := json.Unmarshal(raw, &settings); err != nil || settings == nil {
 				return nil, &Error{Kind: Malformed}
 			}
-			delete(settings, "password")
+			if value, ok := settings["password"]; ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				delete(settings, "password")
+			}
 			var err error
 			value["settings"], err = json.Marshal(settings)
 			if err != nil {

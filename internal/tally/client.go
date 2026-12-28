@@ -59,10 +59,11 @@ var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 var placeholder = regexp.MustCompile(`\{([A-Za-z]+)\}`)
 
 type Request struct {
-	Operation Operation
-	IDs       map[string]string
-	Query     url.Values
-	Body      any
+	Operation      Operation
+	IDs            map[string]string
+	Query          url.Values
+	Body           any
+	ExpectedStatus int
 }
 
 func (c *Client) Do(ctx context.Context, input Request, output any) error {
@@ -135,12 +136,25 @@ func (c *Client) Do(ctx context.Context, input Request, output any) error {
 		}
 		return &Error{Kind: kind, Status: resp.StatusCode}
 	}
+	if input.Operation == DeleteForm && resp.StatusCode != http.StatusNoContent {
+		return &Error{Kind: Malformed, Status: resp.StatusCode}
+	}
+	if input.ExpectedStatus != 0 && resp.StatusCode != input.ExpectedStatus {
+		return &Error{Kind: Malformed, Status: resp.StatusCode}
+	}
 	if output == nil && resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
-	if err != nil || len(data) > 32<<20 || !json.Valid(data) || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+	if err != nil || len(data) > 32<<20 || !json.Valid(data) || (input.Operation != GetDropOff && bytes.Equal(bytes.TrimSpace(data), []byte("null"))) {
 		return &Error{Kind: Malformed, Status: resp.StatusCode}
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) && output != nil {
+		switch output.(type) {
+		case *json.RawMessage, *any:
+		default:
+			return &Error{Kind: Malformed, Status: resp.StatusCode}
+		}
 	}
 	data, err = redactResponse(input.Operation, data)
 	if err != nil {
