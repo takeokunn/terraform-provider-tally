@@ -968,7 +968,12 @@ func webhookResourceWriteFailure(t *testing.T) {
 			mock.forbidden = false
 			mock.mismatchAfterWrite = false
 			read, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_webhook", CurrentState: result.NewState})
-			if err != nil || len(read.Diagnostics) > 0 {
+			if tc.create {
+				// A creation that was never verified stays refused after the service recovers.
+				if err != nil || !strings.Contains(webhookResourceDiagnostics(read.Diagnostics), "is not read") {
+					t.Fatalf("unverified creation was read: %v %v", read, err)
+				}
+			} else if err != nil || len(read.Diagnostics) > 0 {
 				t.Fatalf("recovery read: %v %v", read, err)
 			}
 		})

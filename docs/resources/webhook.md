@@ -33,6 +33,11 @@ New webhooks must be enabled. The URL is stored in state and must not contain cr
 | `headers_wo` | map(string) | optional, write-only |
 | `headers_clear_wo` | bool | optional, write-only |
 | `headers_version` | number | optional |
+| `creation_unverified` | bool | computed |
+
+`creation_unverified` is true when a creation could not be verified. While it is true, the provider rejects reads, updates, and deletes without sending a request. See [recovery](../index.md#recovering-from-a-failed-operation).
+
+If the webhook has an external subscriber and a response omits `externalSubscriber`, the provider reports an error instead of planning a replacement.
 
 ## Import
 

@@ -41,7 +41,8 @@ type webhookMetadata struct {
 	HTTPHeaders        []struct {
 		Name string `json:"name"`
 	} `json:"httpHeaders"`
-	headersPresent bool
+	headersPresent    bool
+	subscriberPresent bool
 }
 
 func (w *webhookMetadata) UnmarshalJSON(data []byte) error {
@@ -56,20 +57,27 @@ func (w *webhookMetadata) UnmarshalJSON(data []byte) error {
 	}
 	*w = webhookMetadata(value)
 	_, w.headersPresent = fields["httpHeaders"]
+	_, w.subscriberPresent = fields["externalSubscriber"]
 	return nil
 }
 
 func (w webhookMetadata) MarshalJSON() ([]byte, error) {
 	type metadata webhookMetadata
 	data, err := json.Marshal(metadata(w))
-	if err != nil || w.headersPresent {
-		return data, err
+	if err != nil {
+		return nil, err
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return nil, err
 	}
-	delete(fields, "httpHeaders")
+	// A missing key and an explicit null mean different things to callers.
+	if !w.headersPresent {
+		delete(fields, "httpHeaders")
+	}
+	if w.subscriberPresent && w.ExternalSubscriber == nil {
+		fields["externalSubscriber"] = json.RawMessage("null")
+	}
 	return json.Marshal(fields)
 }
 

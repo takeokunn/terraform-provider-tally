@@ -363,7 +363,7 @@ func TestSpecCreationDiagnosticsGiveNextSteps(t *testing.T) {
 		status                   int
 		values                   map[string]any
 	}{
-		{"webhook unverified", "tally_webhook", `{"id":"h"}`, "terraform untaint", 201, webhook},
+		{"webhook unverified", "tally_webhook", `{"id":"h"}`, "terraform state rm", 201, webhook},
 		{"webhook unknown", "tally_webhook", `{}`, "import", 500, webhook},
 		{"folder unverified", "tally_folder", `{"id":"f"}`, "terraform state rm", 201, folder},
 		{"folder unknown", "tally_folder", `{}`, "import", 500, folder},
@@ -395,7 +395,7 @@ func TestSpecCreationDiagnosticsGiveNextSteps(t *testing.T) {
 			if err != nil || !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), tc.want) {
 				t.Fatalf("diagnostics=%v %v", formResourceTestDiagnosticText(result.Diagnostics), err)
 			}
-			if tc.status != 201 || tc.kind == "tally_webhook" {
+			if tc.status != 201 {
 				return
 			}
 			var marked bool
@@ -473,5 +473,30 @@ func TestSpecNestedSetsAreSorted(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "m1,m2 i1,i2 f1,f2 w1 w2" {
 		t.Fatalf("order: %v", got)
+	}
+}
+
+// An absent externalSubscriber key must not be read as null, which would plan a replacement.
+func TestSpecWebhookSubscriberPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, key string
+		verified  bool
+	}{
+		{"absent", ``, false},
+		{"null", `,"externalSubscriber":null`, true},
+		{"same", `,"externalSubscriber":"s"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"webhooks":[{"id":"h","formId":"form","url":"https://example.invalid/hook","eventTypes":["FORM_RESPONSE"],"isEnabled":true` + tc.key + `}],"page":1,"limit":50,"totalCount":1,"hasMore":false}`
+			srv := testharness.Server(formDataSourceTransport(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			}), []func() resource.Resource{provider.NewWebhookResource}, nil)
+			typ := specResourceType(t, srv, "tally_webhook")
+			state := specValue(t, typ, map[string]any{"id": "h", "form_id": "form", "url": "https://example.invalid/hook", "enabled": true, "external_subscriber": "s", "event_types": []tftypes.Value{tftypes.NewValue(tftypes.String, "FORM_RESPONSE")}})
+			read, err := srv.ReadResource(context.Background(), &tfprotov6.ReadResourceRequest{TypeName: "tally_webhook", CurrentState: state})
+			if err != nil || (len(read.Diagnostics) == 0) != tc.verified {
+				t.Fatalf("diagnostics=%v %v", formResourceTestDiagnosticText(read.Diagnostics), err)
+			}
+		})
 	}
 }

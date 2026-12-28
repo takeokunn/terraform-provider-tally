@@ -52,3 +52,19 @@ func TestWebhookHeaderPresence(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookSubscriberPresence(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+		absent      bool
+	}{
+		{`{"webhooks":[{"id":"a"}]}`, `"externalSubscriber"`, true},
+		{`{"webhooks":[{"id":"a","externalSubscriber":null}]}`, `"externalSubscriber":null`, false},
+		{`{"webhooks":[{"id":"a","externalSubscriber":"s"}]}`, `"externalSubscriber":"s"`, false},
+	} {
+		out, err := redactResponse(ListWebhooks, []byte(tc.input))
+		if err != nil || strings.Contains(string(out), tc.want) == tc.absent {
+			t.Fatalf("subscriber presence was not retained: %s %v", out, err)
+		}
+	}
+}

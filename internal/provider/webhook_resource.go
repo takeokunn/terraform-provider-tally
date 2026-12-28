@@ -34,6 +34,7 @@ type webhookResourceModel struct {
 	Headers        types.Map    `tfsdk:"headers_wo"`
 	HeadersClear   types.Bool   `tfsdk:"headers_clear_wo"`
 	HeadersVersion types.Int64  `tfsdk:"headers_version"`
+	Unverified     types.Bool   `tfsdk:"creation_unverified"`
 }
 
 type webhookResourceRemote struct {
@@ -44,6 +45,24 @@ type webhookResourceRemote struct {
 	Enabled    *bool           `json:"isEnabled"`
 	Subscriber *string         `json:"externalSubscriber"`
 	Headers    json.RawMessage `json:"httpHeaders"`
+	// subscriberMissing distinguishes an absent externalSubscriber key from null.
+	subscriberMissing bool
+}
+
+func (w *webhookResourceRemote) UnmarshalJSON(data []byte) error {
+	type remote webhookResourceRemote
+	var value remote
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*w = webhookResourceRemote(value)
+	_, present := fields["externalSubscriber"]
+	w.subscriberMissing = !present
+	return nil
 }
 
 var webhookResourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -68,6 +87,7 @@ func (*webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		"headers_wo":              schema.MapAttribute{Optional: true, WriteOnly: true, Sensitive: true, ElementType: types.StringType, Description: "Map of header names to values. Values are not stored in state; change the headers version to update them."},
 		"headers_clear_wo":        schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Set to true with a changed headers version to clear all headers."},
 		"headers_version":         schema.Int64Attribute{Optional: true, Description: "Set an integer when supplying headers. Change it to update or clear headers; provide either new values or the clear flag."},
+		"creation_unverified":     unverifiedAttribute(),
 	}}
 }
 func (r *webhookResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -342,6 +362,10 @@ func (r *webhookResource) lookup(ctx context.Context, m webhookResourceModel) (*
 			if item.URL == "" || item.Enabled == nil || len(item.Events) != 1 || item.Events[0] != "FORM_RESPONSE" {
 				return nil, fmt.Errorf("Webhook identity or attributes cannot be verified.")
 			}
+			// Reading a missing key as null would plan a replacement.
+			if item.subscriberMissing && !m.Subscriber.IsNull() {
+				return nil, fmt.Errorf("Webhook external subscriber cannot be verified.")
+			}
 			matched = &item
 		}
 	}
@@ -422,15 +446,20 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	m.SecretClear = types.BoolNull()
 	m.Headers = types.MapNull(types.StringType)
 	m.HeadersClear = types.BoolNull()
+	m.Unverified = types.BoolValue(true)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	item, err := r.lookup(ctx, m)
 	if err != nil || !webhookResourceMatches(m, item) {
-		resp.Diagnostics.AddError("Unable to verify webhook creation", "The webhook ID is retained. Check its configuration in Tally. If the webhook should remain managed, run terraform untaint before applying again.")
+		resp.Diagnostics.AddError("Unable to verify webhook creation", "The webhook ID is retained. "+unverifiedRecovery)
 		return
 	}
+	m.Unverified = types.BoolNull()
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *webhookResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified webhook is not read") {
+		return
+	}
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	if r.client == nil {
@@ -453,6 +482,9 @@ func (r *webhookResource) Read(ctx context.Context, req resource.ReadRequest, re
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified webhook is not updated") {
+		return
+	}
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	if r.client == nil {
@@ -505,6 +537,9 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *webhookResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified webhook is not deleted") {
+		return
+	}
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	if r.client == nil {
