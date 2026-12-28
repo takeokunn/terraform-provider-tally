@@ -241,7 +241,7 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 	src = f.WorkspaceID
 	moving := src != dst || (f.ParentID == nil) != m.ParentID.IsNull() || (f.ParentID != nil && !m.ParentID.IsNull() && *f.ParentID != m.ParentID.ValueString())
-	if moving && !allow.ValueBool() {
+	if moving {
 		children := 0
 		visited := map[string]bool{id: true}
 		queue := []string{id}
@@ -262,8 +262,12 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 			return
 		}
 		if children > 0 || len(forms) > 0 {
-			resp.Diagnostics.AddError("Folder move requires permission", fmt.Sprintf("The folder has %d descendant folders and the workspace has %d forms. Form membership in this folder cannot be verified. Set allow_children_move to true to permit the move.", children, len(forms)))
-			return
+			impact := fmt.Sprintf("The folder has %d descendant folders and the workspace has %d forms. Form membership in this folder cannot be verified.", children, len(forms))
+			if !allow.ValueBool() {
+				resp.Diagnostics.AddError("Folder move requires permission", impact+" Set allow_children_move to true to permit the move.")
+				return
+			}
+			resp.Diagnostics.AddWarning("Folder move affects its contents", impact)
 		}
 	}
 	dest := fs

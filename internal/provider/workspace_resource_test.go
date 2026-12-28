@@ -505,12 +505,23 @@ func TestWorkspaceFolder(t *testing.T) {
 		if err != nil || len(incomplete.Diagnostics) == 0 || m.patchBody != nil {
 			t.Fatalf("incomplete list accepted: %v %v", incomplete, err)
 		}
+		m.patchBody = nil
+		incomplete, err = srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: value("p", true)})
+		if err != nil || len(incomplete.Diagnostics) == 0 || m.patchBody != nil {
+			t.Fatalf("permitted move without a complete impact list: %v %v", incomplete, err)
+		}
 		m.badPage = false
+		m.withChild = true
 		m.requests = nil
 		moved, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: value("p", true)})
-		if err != nil || len(moved.Diagnostics) != 0 {
+		if err != nil || len(moved.Diagnostics) != 1 || moved.Diagnostics[0].Severity != tfprotov6.DiagnosticSeverityWarning {
 			t.Fatalf("permitted move: %v %v", moved, err)
 		}
+		warning := moved.Diagnostics[0].Detail
+		if !strings.Contains(warning, "1 descendant folders") || !strings.Contains(warning, "1 forms") || !strings.Contains(warning, "cannot be verified") {
+			t.Fatalf("missing impact warning: %s", warning)
+		}
+		m.withChild = false
 		id, _ := workspaceFolderFields(t, typ, moved.NewState)
 		if id != "f" || m.parent == nil || *m.parent != "p" {
 			t.Fatalf("move identity or parent changed: %s %v", id, m.parent)
