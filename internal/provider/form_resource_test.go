@@ -25,27 +25,40 @@ const formResourceTestInput = `{"uuid":"22222222-2222-4222-8222-222222222222","t
 const formResourceTestTitleWithReference = `{"uuid":"11111111-1111-4111-8111-111111111111","type":"FORM_TITLE","groupUuid":"11111111-1111-4111-8111-111111111111","groupType":"FORM_TITLE","payload":{"title":"Example","mentions":[{"uuid":"44444444-4444-4444-8444-444444444444","field":{"uuid":"22222222-2222-4222-8222-222222222222","type":"INPUT_FIELD","questionType":"INPUT_TEXT","blockGroupUuid":"22222222-2222-4222-8222-222222222222","title":"Field"}}]}}`
 
 type formResourceTestAPI struct {
-	exists          bool
-	denied          bool
-	status          string
-	name            string
-	blocks          []any
-	settings        map[string]any
-	calls           []string
-	badCreate       bool
-	badRead         bool
-	wrongReadID     bool
-	badUpdate       bool
-	deleteMissing   bool
-	deleteStatus    int
-	createdFolder   string
-	createdTemplate string
-	failMethod      string
-	failStatus      int
-	failures        int
-	alterCreate     bool
-	ignoreBlocks    bool
-	wrongUpdateID   bool
+	exists            bool
+	denied            bool
+	status            string
+	name              string
+	blocks            []any
+	settings          map[string]any
+	calls             []string
+	badCreate         bool
+	badRead           bool
+	wrongReadID       bool
+	badUpdate         bool
+	deleteMissing     bool
+	deleteStatus      int
+	createdFolder     string
+	createdTemplate   string
+	failMethod        string
+	failStatus        int
+	failures          int
+	alterCreate       bool
+	ignoreBlocks      bool
+	wrongUpdateID     bool
+	settingsMode      string
+	nullMode          string
+	questions         map[string]string
+	questionMode      string
+	questionPatches   int
+	failQuestionAt    int
+	questionStatus    int
+	questionAbsent    bool
+	questionDuplicate bool
+	questionDeleted   map[string]bool
+	questionNoTitle   map[string]bool
+	questionWrongForm bool
+	hasDraftBlocks    bool
 }
 
 func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -89,7 +102,12 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			for _, raw := range a.blocks {
 				block := raw.(map[string]any)
 				if block["type"] == "FORM_TITLE" {
-					a.name = block["payload"].(map[string]any)["title"].(string)
+					payload := block["payload"].(map[string]any)
+					if title, ok := payload["title"].(string); ok {
+						a.name = title
+					} else if html, ok := payload["html"].(string); ok {
+						a.name = html
+					}
 				}
 			}
 			status = 201
@@ -103,11 +121,72 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				break
 			}
 			value = map[string]any{"id": "form1", "workspaceId": "work1", "status": a.status, "name": a.name, "blocks": a.blocks, "settings": a.settings}
+			if a.hasDraftBlocks {
+				value.(map[string]any)["hasDraftBlocks"] = true
+			}
 			if a.wrongReadID {
 				value.(map[string]any)["id"] = "other"
 			}
 			if a.badRead {
 				value = map[string]any{}
+			}
+		case req.Method == "GET" && req.URL.Path == "/forms/form1/questions":
+			if !a.exists {
+				status = 404
+				break
+			}
+			if a.questionStatus != 0 {
+				status = a.questionStatus
+				break
+			}
+			if a.questionAbsent {
+				value = map[string]any{}
+				break
+			}
+			questions := make([]any, 0, len(a.questions))
+			for id, title := range a.questions {
+				question := map[string]any{"id": id, "formId": "form1", "title": title}
+				if a.questionDeleted[id] {
+					question["isDeleted"] = true
+				}
+				if a.questionNoTitle[id] {
+					delete(question, "title")
+				}
+				if a.questionWrongForm {
+					question["formId"] = "other"
+				}
+				questions = append(questions, question)
+				if a.questionDuplicate {
+					questions = append(questions, question)
+				}
+			}
+			value = map[string]any{"questions": questions}
+		case req.Method == "PATCH" && strings.HasPrefix(req.URL.Path, "/forms/form1/questions/"):
+			id := strings.TrimPrefix(req.URL.Path, "/forms/form1/questions/")
+			a.questionPatches++
+			if a.failQuestionAt == a.questionPatches {
+				status = 500
+				break
+			}
+			if _, ok := a.questions[id]; !ok {
+				status = 404
+				break
+			}
+			var body struct {
+				Title string `json:"title"`
+			}
+			if json.NewDecoder(req.Body).Decode(&body) != nil {
+				return nil, fmt.Errorf("invalid question JSON")
+			}
+			a.questions[id] = body.Title
+			value = map[string]any{"id": id, "formId": "form1", "title": body.Title}
+			if a.questionMode == "blocks" {
+				for _, raw := range a.blocks {
+					block := raw.(map[string]any)
+					if block["type"] == "FORM_TITLE" {
+						block["payload"].(map[string]any)["html"] = body.Title
+					}
+				}
 			}
 		case req.Method == "PATCH" && (req.URL.Path == "/forms/form1" || req.URL.Path == "/forms/form1/blocks"):
 			if !a.exists {
@@ -133,8 +212,28 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 					return nil, fmt.Errorf("invalid name")
 				}
 			}
-			if _, ok := body["settings"]; ok {
-				return nil, fmt.Errorf("unexpected settings update")
+			if settings, ok := body["settings"]; ok {
+				var requested map[string]any
+				if json.Unmarshal(settings, &requested) != nil || requested == nil {
+					return nil, fmt.Errorf("invalid settings")
+				}
+				if a.settingsMode != "ignore" {
+					if a.settingsMode == "replace" || a.settings == nil {
+						a.settings = map[string]any{}
+					}
+					for key, item := range requested {
+						if item == nil && a.nullMode == "omit" {
+							delete(a.settings, key)
+							continue
+						}
+						if item == nil && a.nullMode == "ignore" {
+							continue
+						}
+						a.settings[key] = item
+					}
+				}
+			} else if a.settingsMode == "drop-omitted" {
+				a.settings = map[string]any{}
 			}
 			if req.URL.Path == "/forms/form1" {
 				value = map[string]any{"id": "form1"}
@@ -267,12 +366,20 @@ func (p *formResourceTestProtocol) read() []*tfprotov6.Diagnostic {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	if len(result.Diagnostics) == 0 {
+	if !formResourceTestHasErrors(result.Diagnostics) {
 		p.state = result.NewState
 	} else if result.NewState != nil && p.managed() && !p.hasID(result.NewState) {
 		p.t.Fatal("read failure returned state without the known ID")
 	}
 	return result.Diagnostics
+}
+func formResourceTestHasErrors(diagnostics []*tfprotov6.Diagnostic) bool {
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Severity == tfprotov6.DiagnosticSeverityError {
+			return true
+		}
+	}
+	return false
 }
 func (p *formResourceTestProtocol) hasID(state *tfprotov6.DynamicValue) bool {
 	p.t.Helper()
@@ -581,7 +688,7 @@ func formResourceTestBranches(t *testing.T) {
 
 func formResourceTestInvalid(t *testing.T) {
 	title := "[" + formResourceTestTitle + "]"
-	wrongGroup := strings.Replace(formResourceTestText, `"groupUuid":"22222222-2222-4222-8222-222222222222"`, `"groupUuid":"33333333-3333-4333-8333-333333333333"`, 1)
+	wrongGroup := strings.Replace(formResourceTestText, `"groupUuid":"22222222-2222-4222-8222-222222222222"`, `"groupUuid":"not-a-uuid"`, 1)
 	invalidType := strings.Replace(formResourceTestText, `"type":"TEXT"`, `"type":"INVALID"`, 1)
 	missingReference := strings.Replace(formResourceTestTitleWithReference, `"field":{"uuid":"22222222-2222-4222-8222-222222222222"`, `"field":{"uuid":"33333333-3333-4333-8333-333333333333"`, 1)
 	missingGroup := strings.Replace(formResourceTestTitleWithReference, `"blockGroupUuid":"22222222-2222-4222-8222-222222222222",`, "", 1)
@@ -595,7 +702,7 @@ func formResourceTestInvalid(t *testing.T) {
 	}{
 		{"not-array", `{}`, nil, nil},
 		{"duplicate-id", "[" + formResourceTestTitle + "," + formResourceTestTitle + "]", nil, nil},
-		{"missing-group", "[" + formResourceTestTitle + "," + wrongGroup + "]", nil, nil},
+		{"invalid-group", "[" + formResourceTestTitle + "," + wrongGroup + "]", nil, nil},
 		{"unknown-type", "[" + formResourceTestTitle + "," + invalidType + "]", nil, nil},
 		{"missing-field-reference", "[" + missingReference + "," + formResourceTestInput + "]", nil, nil},
 		{"missing-field-group", "[" + missingGroup + "," + formResourceTestInput + "]", nil, nil},
@@ -854,8 +961,8 @@ func formResourceTestExternalChanges(t *testing.T) {
 	}
 	settings := `{"isClosed":true}`
 	before := len(api.calls)
-	if d := p.plan(reordered, "DRAFT", &settings, nil).Diagnostics; len(d) == 0 || len(api.calls) != before {
-		t.Fatal("unsafe settings change was not rejected")
+	if d := p.plan(reordered, "DRAFT", &settings, nil).Diagnostics; len(d) != 0 || len(api.calls) != before {
+		t.Fatal("settings change did not plan without communication")
 	}
 	api.exists = false
 	if d := p.read(); len(d) != 0 || p.managed() {
@@ -1204,6 +1311,7 @@ func formResourceTestDefaultRenameImport(t *testing.T) {
 }
 
 func TestForm(t *testing.T) {
+	t.Run("updates", formResourceTestUpdateSuite)
 	api := &formResourceTestAPI{}
 	p := formResourceTestNew(t, api)
 	initial := "[" + formResourceTestTitle + "," + formResourceTestText + "]"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -16,23 +17,27 @@ import (
 
 type formResource struct{ client *tally.Client }
 type formResourceModel struct {
-	ID          types.String          `tfsdk:"id"`
-	WorkspaceID types.String          `tfsdk:"workspace_id"`
-	FolderID    types.String          `tfsdk:"folder_id"`
-	TemplateID  types.String          `tfsdk:"template_id"`
-	Status      types.String          `tfsdk:"status"`
-	Name        types.String          `tfsdk:"name"`
-	Blocks      formResourceJSONValue `tfsdk:"blocks_json"`
-	Settings    formResourceJSONValue `tfsdk:"settings_json"`
-	Questions   types.Map             `tfsdk:"question_titles"`
+	ID              types.String          `tfsdk:"id"`
+	WorkspaceID     types.String          `tfsdk:"workspace_id"`
+	FolderID        types.String          `tfsdk:"folder_id"`
+	TemplateID      types.String          `tfsdk:"template_id"`
+	Status          types.String          `tfsdk:"status"`
+	Name            types.String          `tfsdk:"name"`
+	Blocks          formResourceJSONValue `tfsdk:"blocks_json"`
+	Settings        formResourceJSONValue `tfsdk:"settings_json"`
+	Questions       types.Map             `tfsdk:"question_titles"`
+	Password        types.String          `tfsdk:"password_wo"`
+	PasswordClear   types.Bool            `tfsdk:"password_clear_wo"`
+	PasswordVersion types.Int64           `tfsdk:"password_version"`
 }
 type formResourceAPI struct {
-	ID          string          `json:"id"`
-	WorkspaceID string          `json:"workspaceId"`
-	Status      string          `json:"status"`
-	Name        *string         `json:"name"`
-	Blocks      json.RawMessage `json:"blocks"`
-	Settings    json.RawMessage `json:"settings"`
+	ID             string          `json:"id"`
+	WorkspaceID    string          `json:"workspaceId"`
+	Status         string          `json:"status"`
+	Name           *string         `json:"name"`
+	Blocks         json.RawMessage `json:"blocks"`
+	Settings       json.RawMessage `json:"settings"`
+	HasDraftBlocks *bool           `json:"hasDraftBlocks"`
 }
 
 func NewFormResource() resource.Resource { return &formResource{} }
@@ -41,15 +46,18 @@ func (r *formResource) Metadata(_ context.Context, req resource.MetadataRequest,
 }
 func (r *formResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
-		"id":              schema.StringAttribute{Computed: true},
-		"name":            schema.StringAttribute{Computed: true},
-		"workspace_id":    schema.StringAttribute{Optional: true, Computed: true},
-		"folder_id":       schema.StringAttribute{Optional: true},
-		"template_id":     schema.StringAttribute{Optional: true},
-		"status":          schema.StringAttribute{Optional: true, Computed: true},
-		"blocks_json":     schema.StringAttribute{Optional: true, Computed: true, CustomType: formResourceJSONType{}},
-		"settings_json":   schema.StringAttribute{Optional: true, CustomType: formResourceJSONType{}},
-		"question_titles": schema.MapAttribute{Optional: true, ElementType: types.StringType},
+		"id":                schema.StringAttribute{Computed: true},
+		"name":              schema.StringAttribute{Computed: true},
+		"workspace_id":      schema.StringAttribute{Optional: true, Computed: true},
+		"folder_id":         schema.StringAttribute{Optional: true},
+		"template_id":       schema.StringAttribute{Optional: true},
+		"status":            schema.StringAttribute{Optional: true, Computed: true},
+		"blocks_json":       schema.StringAttribute{Optional: true, Computed: true, CustomType: formResourceJSONType{}},
+		"settings_json":     schema.StringAttribute{Optional: true, CustomType: formResourceJSONType{}, Description: "Managed settings as JSON. Removing a key stops managing it. If a managed key disappears from the API, remove it from configuration and apply with -refresh=false. Changes made outside Terraform between read and update may be overwritten."},
+		"question_titles":   schema.MapAttribute{Optional: true, ElementType: types.StringType},
+		"password_wo":       schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true, Description: "Form password. This value is not stored in state; change password_version to update it."},
+		"password_clear_wo": schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Set to true with a changed password_version to clear the password."},
+		"password_version":  schema.Int64Attribute{Optional: true, Description: "Set an integer with a password. Change it with a new password or the clear flag to update it."},
 	}}
 }
 func (r *formResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -71,45 +79,49 @@ func formResourceValidID(v types.String) bool {
 	return !v.IsNull() && !v.IsUnknown() && formResourceIdentifier.MatchString(v.ValueString())
 }
 func formResourceOptionalID(v types.String) bool { return v.IsNull() || formResourceValidID(v) }
-func formResourceBlocks(s string) ([]any, string, error) {
+func formResourceBlocks(s string) ([]any, *string, error) {
 	var blocks []any
 	if formResourceDecode(s, &blocks) != nil || blocks == nil || len(blocks) > 65536 {
-		return nil, "", errors.New("blocks_json must be an array with at most 65536 blocks")
+		return nil, nil, errors.New("blocks_json must be an array with at most 65536 blocks")
 	}
 	seen := map[string]bool{}
-	title, titles := "", 0
+	var title *string
+	titles := 0
 	for _, value := range blocks {
 		block, ok := value.(map[string]any)
 		if !ok {
-			return nil, "", errors.New("each block must be an object")
+			return nil, nil, errors.New("each block must be an object")
 		}
 		id, ok := block["uuid"].(string)
 		id = strings.ToLower(id)
 		if !ok || !formResourceUUID.MatchString(id) || seen[id] {
-			return nil, "", errors.New("block UUIDs must be present and unique")
+			return nil, nil, errors.New("block UUIDs must be present and unique")
 		}
 		seen[id] = true
 		if block["type"] == "FORM_TITLE" {
 			titles++
 			payload, ok := block["payload"].(map[string]any)
 			if !ok {
-				return nil, "", errors.New("FORM_TITLE requires a payload")
+				return nil, nil, errors.New("FORM_TITLE requires a payload")
 			}
-			title, ok = payload["title"].(string)
-			if !ok {
-				return nil, "", errors.New("FORM_TITLE requires a string title")
+			if raw, present := payload["title"]; present && raw != nil {
+				value, ok := raw.(string)
+				if !ok {
+					return nil, nil, errors.New("FORM_TITLE title must be a string or null")
+				}
+				title = &value
 			}
 		}
 	}
 	if titles != 1 {
-		return nil, "", errors.New("exactly one FORM_TITLE is required")
+		return nil, nil, errors.New("exactly one FORM_TITLE is required")
 	}
 	groups := map[string]string{}
 	for _, value := range blocks {
 		block := value.(map[string]any)
 		group, ok := block["groupUuid"].(string)
-		if !ok || !seen[strings.ToLower(group)] {
-			return nil, "", errors.New("each block group UUID must refer to a block")
+		if !ok || !formResourceUUID.MatchString(group) {
+			return nil, nil, errors.New("each block group UUID must be a UUID")
 		}
 		groups[strings.ToLower(block["uuid"].(string))] = strings.ToLower(group)
 	}
@@ -125,7 +137,7 @@ func formResourceBlocks(s string) ([]any, string, error) {
 					id, ok := raw.(string)
 					id = strings.ToLower(id)
 					if !ok || !formResourceUUID.MatchString(id) || identities[id] {
-						return nil, "", errors.New("defined UUIDs must be valid and unique")
+						return nil, nil, errors.New("defined UUIDs must be valid and unique")
 					}
 					identities[id] = true
 				}
@@ -134,13 +146,13 @@ func formResourceBlocks(s string) ([]any, string, error) {
 				ref, ok := raw.(string)
 				id, idOK := item["uuid"].(string)
 				if !ok || !idOK || (ref == "utility::today()" && id != ref) || (ref != "utility::today()" && (!seen[strings.ToLower(id)] || groups[strings.ToLower(id)] != strings.ToLower(ref))) {
-					return nil, "", errors.New("field UUID and block group UUID must refer to the same known block group")
+					return nil, nil, errors.New("field UUID and block group UUID must refer to the same known block group")
 				}
 			}
 			if raw, ok := item["updateUuid"]; ok && raw != nil {
 				ref, ok := raw.(string)
 				if !ok || !seen[strings.ToLower(ref)] {
-					return nil, "", errors.New("logic update UUID must refer to a block")
+					return nil, nil, errors.New("logic update UUID must refer to a block")
 				}
 			}
 			for key, child := range item {
@@ -177,19 +189,19 @@ func formResourceSettings(s string) (map[string]any, error) {
 	}
 	return v, nil
 }
-func formResourceBody(m formResourceModel) (map[string]any, string, error) {
+func formResourceBody(m formResourceModel) (map[string]any, *string, error) {
 	if !formResourceValidID(m.WorkspaceID) || !formResourceOptionalID(m.FolderID) || !formResourceOptionalID(m.TemplateID) {
-		return nil, "", errors.New("workspace_id and supplied creation IDs must be valid")
+		return nil, nil, errors.New("workspace_id and supplied creation IDs must be valid")
 	}
 	if m.Status.IsUnknown() || m.Status.IsNull() || (m.Status.ValueString() != "DRAFT" && m.Status.ValueString() != "BLANK" && m.Status.ValueString() != "PUBLISHED") {
-		return nil, "", errors.New("status must be DRAFT, BLANK, or PUBLISHED")
+		return nil, nil, errors.New("status must be DRAFT, BLANK, or PUBLISHED")
 	}
 	if m.Blocks.IsNull() || m.Blocks.IsUnknown() {
-		return nil, "", errors.New("blocks_json must be known")
+		return nil, nil, errors.New("blocks_json must be known")
 	}
 	blocks, title, err := formResourceBlocks(m.Blocks.ValueString())
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	body := map[string]any{"workspaceId": m.WorkspaceID.ValueString(), "status": m.Status.ValueString(), "blocks": blocks}
 	if !m.FolderID.IsNull() {
@@ -199,17 +211,17 @@ func formResourceBody(m formResourceModel) (map[string]any, string, error) {
 		body["templateId"] = m.TemplateID.ValueString()
 	}
 	if m.Settings.IsUnknown() {
-		return nil, "", errors.New("settings_json must be known")
+		return nil, nil, errors.New("settings_json must be known")
 	}
 	if !m.Settings.IsNull() {
 		settings, err := formResourceSettings(m.Settings.ValueString())
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		body["settings"] = settings
 	}
 	if !tally.ValidateRequestBody(tally.CreateForm, body) {
-		return nil, "", errors.New("form does not satisfy the Tally API schema")
+		return nil, nil, errors.New("form does not satisfy the Tally API schema")
 	}
 	return body, title, nil
 }
@@ -221,7 +233,13 @@ func formResourceSettingsMatch(want formResourceJSONValue, actual json.RawMessag
 		return true
 	}
 	var expected, observed map[string]json.RawMessage
-	if json.Unmarshal([]byte(want.ValueString()), &expected) != nil || json.Unmarshal(actual, &observed) != nil || observed == nil {
+	if json.Unmarshal([]byte(want.ValueString()), &expected) != nil || expected == nil {
+		return false
+	}
+	if len(expected) == 0 {
+		return true
+	}
+	if json.Unmarshal(actual, &observed) != nil || observed == nil {
 		return false
 	}
 	for key, value := range expected {
@@ -260,13 +278,78 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		}
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), plan.Status)...)
 	}
+	if hasPrior && config.WorkspaceID.IsNull() && plan.WorkspaceID.IsUnknown() {
+		plan.WorkspaceID = old.WorkspaceID
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("workspace_id"), plan.WorkspaceID)...)
+	}
+	var writes []string
+	questionsUnknown := plan.Questions.IsUnknown()
+	if !questionsUnknown && !plan.Questions.IsNull() {
+		for _, value := range plan.Questions.Elements() {
+			if value.IsUnknown() {
+				questionsUnknown = true
+				break
+			}
+		}
+	}
+	if !questionsUnknown {
+		target, err := formResourceQuestionTitles(plan.Questions)
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid question titles", err.Error())
+			return
+		}
+		if hasPrior {
+			prior, err := formResourceQuestionTitles(old.Questions)
+			if err != nil {
+				resp.Diagnostics.AddError("Invalid question titles", err.Error())
+				return
+			}
+			writes = formResourceChangedQuestionIDs(prior, target)
+		}
+	}
+	if hasPrior && config.Blocks.IsNull() {
+		if len(writes) > 0 || questionsUnknown {
+			plan.Blocks = formResourceJSONValue{StringValue: types.StringUnknown()}
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("blocks_json"), plan.Blocks)...)
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("name"), types.StringUnknown())...)
+		} else if plan.Blocks.IsUnknown() {
+			plan.Blocks = old.Blocks
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("blocks_json"), plan.Blocks)...)
+		}
+	}
+	if hasPrior && !config.Blocks.IsNull() && !config.Blocks.IsUnknown() && !plan.Blocks.IsUnknown() && len(writes) > 0 && formResourceChanged(old.Blocks, plan.Blocks) {
+		resp.Diagnostics.AddError("Separate block and question changes", "Temporarily remove added or changed IDs from question_titles, apply the blocks, and restore the IDs in the next apply.")
+		return
+	}
+	if !plan.PasswordVersion.IsUnknown() && !config.Password.IsUnknown() && !config.PasswordClear.IsUnknown() {
+		password := plan
+		password.Password = config.Password
+		password.PasswordClear = config.PasswordClear
+		var prior *formResourceModel
+		if hasPrior {
+			prior = &old
+		}
+		if _, _, err := formResourcePasswordAction(password, prior); err != nil {
+			resp.Diagnostics.AddError("Invalid password arguments", err.Error())
+			return
+		}
+	}
+	if !plan.Settings.IsNull() && !plan.Settings.IsUnknown() {
+		settings, err := formResourceSettingsMap(plan.Settings)
+		if err != nil || !tally.ValidateRequestBody(tally.UpdateForm, map[string]any{"settings": settings}) {
+			resp.Diagnostics.AddError("Invalid settings", "settings_json does not satisfy the Tally API schema.")
+			return
+		}
+	}
 	if !plan.WorkspaceID.IsUnknown() && !plan.FolderID.IsUnknown() && !plan.TemplateID.IsUnknown() && !plan.Status.IsUnknown() && !plan.Blocks.IsUnknown() && !plan.Settings.IsUnknown() {
 		_, title, err := formResourceBody(plan)
 		if err != nil {
 			resp.Diagnostics.AddError("Invalid form", err.Error())
 			return
 		}
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("name"), types.StringValue(title))...)
+		if title != nil {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("name"), types.StringValue(*title))...)
+		}
 	}
 	if !hasPrior {
 		if !plan.Questions.IsUnknown() && !formResourceQuestionsEmpty(plan.Questions) {
@@ -287,17 +370,34 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		resp.Diagnostics.AddError("Creation-only attribute changed", "Restore the previous workspace_id, folder_id, and template_id values. Changing them requires separate management of the form.")
 		return
 	}
-	if !plan.Settings.IsUnknown() && formResourceChanged(old.Settings, plan.Settings) {
-		resp.Diagnostics.AddError("Settings update unavailable", "Restore the previous settings_json value. Changing or removing managed settings is not supported.")
-		return
-	}
-	if !plan.Questions.IsUnknown() && !old.Questions.Equal(plan.Questions) {
-		resp.Diagnostics.AddError("Question update unavailable", "Remove question_titles from the configuration and manage question titles outside Terraform.")
+	if !plan.Settings.IsUnknown() && !old.Settings.IsUnknown() {
+		prior, err := formResourceSettingsMap(old.Settings)
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid settings", err.Error())
+			return
+		}
+		target, err := formResourceSettingsMap(plan.Settings)
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid settings", err.Error())
+			return
+		}
+		var removed []string
+		for key := range prior {
+			if _, ok := target[key]; !ok {
+				removed = append(removed, key)
+			}
+		}
+		if len(removed) > 0 {
+			sort.Strings(removed)
+			resp.Diagnostics.AddWarning("Settings no longer managed", "The following settings remain unchanged in Tally: "+strings.Join(removed, ", "))
+		}
 	}
 }
 func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var m formResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &m)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("password_wo"), &m.Password)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("password_clear_wo"), &m.PasswordClear)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -305,6 +405,23 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid form", err.Error())
 		return
+	}
+	passwordChange, password, err := formResourcePasswordAction(m, nil)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid password arguments", err.Error())
+		return
+	}
+	if passwordChange {
+		settings, ok := body["settings"].(map[string]any)
+		if !ok {
+			settings = map[string]any{}
+		}
+		settings["password"] = password
+		body["settings"] = settings
+		if !tally.ValidateRequestBody(tally.CreateForm, body) {
+			resp.Diagnostics.AddError("Invalid form", "The settings do not satisfy the Tally API schema.")
+			return
+		}
 	}
 	if !formResourceQuestionsEmpty(m.Questions) {
 		resp.Diagnostics.AddError("Question update unavailable", "Remove question_titles from the configuration before creating the form.")
@@ -322,18 +439,24 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 	m.ID = types.StringValue(result.ID)
-	m.Name = types.StringValue(title)
+	if result.Name != nil {
+		m.Name = types.StringValue(*result.Name)
+	} else {
+		m.Name = types.StringNull()
+	}
+	m.Password = types.StringNull()
+	m.PasswordClear = types.BoolNull()
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if result.WorkspaceID != m.WorkspaceID.ValueString() || result.Name == nil || *result.Name != title || result.Status != m.Status.ValueString() {
-		resp.Diagnostics.AddError("Unable to verify created form", "The response does not match the requested form. Check the ID in Terraform state against Tally before retrying.")
+	if result.WorkspaceID != m.WorkspaceID.ValueString() || result.Name == nil || (title != nil && *result.Name != *title) || result.Status != m.Status.ValueString() {
+		resp.Diagnostics.AddError("Unable to verify created form", "Check the ID in Terraform state against Tally. If the form should remain managed, run terraform untaint before retrying.")
 		return
 	}
 	created, err := r.fetch(ctx, result.ID)
-	if err != nil || created.WorkspaceID != m.WorkspaceID.ValueString() || created.Status != m.Status.ValueString() || *created.Name != title || !formResourceJSONEqual(string(created.Blocks), m.Blocks.ValueString()) || !formResourceSettingsMatch(m.Settings, created.Settings) {
-		resp.Diagnostics.AddError("Unable to verify created form", "The created form does not match the requested values. Check the ID in Terraform state and the form in Tally before retrying.")
+	if err != nil || created.WorkspaceID != m.WorkspaceID.ValueString() || created.Status != m.Status.ValueString() || (title != nil && *created.Name != *title) || !formResourceJSONEqual(string(created.Blocks), m.Blocks.ValueString()) || !formResourceSettingsMatch(m.Settings, created.Settings) {
+		resp.Diagnostics.AddError("Unable to verify created form", "Check the ID in Terraform state and the form in Tally. If the form should remain managed, run terraform untaint before retrying.")
 	}
 }
 func formResourceNotFound(err error) bool {
@@ -350,7 +473,7 @@ func (r *formResource) fetch(ctx context.Context, id string) (formResourceAPI, e
 		return result, errors.New("form response is incomplete or has a different ID")
 	}
 	blocks, title, err := formResourceBlocks(string(result.Blocks))
-	if err != nil || title != *result.Name || !tally.ValidateRequestBody(tally.CreateForm, map[string]any{"workspaceId": result.WorkspaceID, "status": result.Status, "blocks": blocks}) {
+	if err != nil || (title != nil && *title != *result.Name) || !tally.ValidateRequestBody(tally.CreateForm, map[string]any{"workspaceId": result.WorkspaceID, "status": result.Status, "blocks": blocks}) {
 		return result, errors.New("form blocks or title could not be verified")
 	}
 	return result, nil
@@ -371,6 +494,8 @@ func (r *formResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		resp.Diagnostics.AddError("Invalid form ID", "The form ID is missing or invalid.")
 		return
 	}
+	ctx, cancel := tally.OperationContext(ctx)
+	defer cancel()
 	f, err := r.fetch(ctx, m.ID.ValueString())
 	if formResourceNotFound(err) {
 		resp.State.RemoveResource(ctx)
@@ -386,7 +511,11 @@ func (r *formResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	m.Blocks = formResourceJSON(string(f.Blocks))
 	if !m.Settings.IsNull() && !m.Settings.IsUnknown() {
 		var prior, current map[string]json.RawMessage
-		if json.Unmarshal([]byte(m.Settings.ValueString()), &prior) != nil || json.Unmarshal(f.Settings, &current) != nil || current == nil {
+		if json.Unmarshal([]byte(m.Settings.ValueString()), &prior) != nil || prior == nil {
+			resp.Diagnostics.AddError("Read settings failed", "The settings response is missing or invalid. Check the form in Tally before retrying.")
+			return
+		}
+		if len(prior) > 0 && (json.Unmarshal(f.Settings, &current) != nil || current == nil) {
 			resp.Diagnostics.AddError("Read settings failed", "The settings response is missing or invalid. Check the form in Tally before retrying.")
 			return
 		}
@@ -410,105 +539,32 @@ func (r *formResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		}
 		m.Settings = formResourceJSON(string(b))
 	}
-	if !formResourceQuestionsEmpty(m.Questions) {
-		resp.Diagnostics.AddError("Question read unavailable", "Review the Terraform state and reimport the form without question_titles.")
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
-}
-func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var old, m formResourceModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &m)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if !formResourceValidID(old.ID) {
-		resp.Diagnostics.AddError("Invalid form ID", "The form ID is missing or invalid.")
-		return
-	}
-	if !m.WorkspaceID.Equal(old.WorkspaceID) || !m.FolderID.Equal(old.FolderID) || !m.TemplateID.Equal(old.TemplateID) || formResourceChanged(old.Settings, m.Settings) || !old.Questions.Equal(m.Questions) {
-		resp.Diagnostics.AddError("Unsafe form update", "Restore the previous creation-only attributes, settings, and question titles before applying.")
-		return
-	}
-	_, title, err := formResourceBody(m)
+	target, err := formResourceQuestionTitles(m.Questions)
 	if err != nil {
-		resp.Diagnostics.AddError("Invalid form", err.Error())
+		resp.Diagnostics.AddError("Read questions failed", err.Error())
 		return
 	}
-	ctx, cancel := tally.OperationContext(ctx)
-	defer cancel()
-	current, err := r.fetch(ctx, old.ID.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Verify form failed", err.Error())
-		return
-	}
-	if !formResourceSnapshotMatches(current, old) {
-		resp.Diagnostics.AddError("Form changed since refresh", "Refresh and review the form before applying the update.")
-		return
-	}
-	blocksChanged := formResourceChanged(old.Blocks, m.Blocks)
-	statusChanged := !old.Status.Equal(m.Status)
-	if !blocksChanged && !statusChanged {
-		resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
-		return
-	}
-	var blocks []any
-	if err := formResourceDecode(m.Blocks.ValueString(), &blocks); err != nil {
-		resp.Diagnostics.AddError("Invalid form", "Invalid blocks JSON.")
-		return
-	}
-	op := tally.UpdateBlocks
-	body := map[string]any{"blocks": blocks}
-	if statusChanged || title != old.Name.ValueString() {
-		op = tally.UpdateForm
-		body = map[string]any{}
-		if blocksChanged {
-			body["blocks"] = blocks
-		}
-		if statusChanged {
-			body["status"] = m.Status.ValueString()
-		}
-		if title != old.Name.ValueString() {
-			body["name"] = title
-		}
-	}
-	var result struct {
-		ID   string `json:"id"`
-		UUID string `json:"uuid"`
-	}
-	if err := r.client.Do(ctx, tally.Request{Operation: op, IDs: map[string]string{"formId": old.ID.ValueString()}, Body: body}, &result); err != nil {
-		resp.Diagnostics.AddError("Update form failed", err.Error()+". Inspect the form before retrying; the update may have been applied.")
-		return
-	}
-	if op == tally.UpdateForm && result.ID != old.ID.ValueString() {
-		resp.Diagnostics.AddError("Verify update failed", "The update response did not identify the requested form. Inspect the form before retrying.")
-		return
-	}
-	if op == tally.UpdateBlocks {
-		found := false
-		for _, block := range blocks {
-			if item, ok := block.(map[string]any); ok && item["uuid"] == result.UUID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			resp.Diagnostics.AddError("Verify update failed", "The update response did not identify a requested block. Inspect the form before retrying.")
+	if len(target) > 0 {
+		questions, err := r.questions(ctx, m.ID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Read questions failed", err.Error())
 			return
 		}
+		projected, missing, err := formResourceQuestionProjection(target, questions)
+		if err != nil {
+			resp.Diagnostics.AddError("Read questions failed", err.Error())
+			return
+		}
+		value, diagnostics := types.MapValueFrom(ctx, types.StringType, projected)
+		resp.Diagnostics.Append(diagnostics...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		m.Questions = value
+		if len(missing) > 0 {
+			resp.Diagnostics.AddWarning("Questions no longer available", "The following question IDs were removed from state: "+strings.Join(missing, ", "))
+		}
 	}
-	updated, err := r.fetch(ctx, old.ID.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Verify update failed", err.Error()+". Inspect the form before retrying; the update may have been applied.")
-		return
-	}
-	if *updated.Name != title || updated.Status != m.Status.ValueString() || !formResourceJSONEqual(string(updated.Blocks), m.Blocks.ValueString()) {
-		resp.Diagnostics.AddError("Verify update failed", "The returned form does not match the requested update. Inspect the form before retrying.")
-		return
-	}
-	m.ID = old.ID
-	m.Name = types.StringValue(*updated.Name)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *formResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
