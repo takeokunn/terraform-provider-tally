@@ -39,7 +39,7 @@ func TestExpectedStatus(t *testing.T) {
 		status, expected int
 		fail             bool
 	}{{204, 204, false}, {200, 204, true}, {200, 0, false}, {201, 204, true}} {
-		client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+		client, err := NewWithTransport(dummyKey, roundTrip(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
 		}))
 		if err != nil {
@@ -55,7 +55,7 @@ func TestExpectedStatus(t *testing.T) {
 func TestDeleteFormStatus(t *testing.T) {
 	for _, status := range []int{200, 201, 202, 204, 205} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+			client, err := NewWithTransport(dummyKey, roundTrip(func(r *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
 			}))
 			if err != nil {
