@@ -24,6 +24,7 @@ type inviteResourceModel struct {
 	OrganizationID types.String `tfsdk:"organization_id"`
 	Email          types.String `tfsdk:"email"`
 	WorkspaceIDs   types.Set    `tfsdk:"workspace_ids"`
+	Unverified     types.Bool   `tfsdk:"creation_unverified"`
 }
 type inviteResourceInvite struct {
 	ID             string `json:"id"`
@@ -48,6 +49,11 @@ type inviteResourceInventory struct {
 
 const inviteResourceReconcile = "list invitations with the tally_invites data source and import an existing one as organization_id/invite_id before applying again."
 
+const (
+	inviteResourceForget     = "Run terraform state rm on this resource before applying again."
+	inviteResourceUnverified = "The invitation is not sent again. " + unverifiedRecovery + " Find it with the tally_invites data source and import it as organization_id/invite_id."
+)
+
 var inviteResourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func NewInviteResource() resource.Resource { return &inviteResource{} }
@@ -56,10 +62,11 @@ func (*inviteResource) Metadata(_ context.Context, req resource.MetadataRequest,
 }
 func (*inviteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{Description: "Manage one pending invitation. Stop concurrent invitation and organization membership changes for the recipient until apply finishes. Import using organization_id/invite_id. If the invitation is accepted, expired, or unverifiable, check membership and access. To stop managing it, remove its configuration and use terraform state rm before the next apply. This does not revoke membership.", Attributes: map[string]schema.Attribute{
-		"id":              schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-		"organization_id": schema.StringAttribute{Required: true},
-		"email":           schema.StringAttribute{Required: true, Description: "One recipient email address, stored in state."},
-		"workspace_ids":   schema.SetAttribute{Required: true, ElementType: types.StringType, Description: "Non-empty set of workspace IDs."},
+		"id":                  schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+		"organization_id":     schema.StringAttribute{Required: true},
+		"email":               schema.StringAttribute{Required: true, Description: "One recipient email address, stored in state."},
+		"workspace_ids":       schema.SetAttribute{Required: true, ElementType: types.StringType, Description: "Non-empty set of workspace IDs."},
+		"creation_unverified": unverifiedAttribute(),
 	}}
 }
 func (r *inviteResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -333,8 +340,12 @@ func inviteResourceSet(ctx context.Context, m *inviteResourceModel, i inviteReso
 	m.WorkspaceIDs = s
 	return nil
 }
+
+// create marks m as unverified once the invitation has been sent, so that the
+// caller keeps it in state, without an ID if it cannot be identified.
 func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) error {
 	m.ID = types.StringUnknown()
+	m.Unverified = types.BoolNull()
 	ids, err := inviteResourceInput(ctx, *m)
 	if err != nil {
 		return err
@@ -359,24 +370,26 @@ func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) err
 	if err != nil {
 		return fmt.Errorf("Invitation outcome is unknown; %s", inviteResourceReconcile)
 	}
+	m.ID = types.StringNull()
+	m.Unverified = types.BoolValue(true)
 	invites, err := r.organizationInvites(ctx, m.OrganizationID.ValueString())
 	if err != nil {
-		return fmt.Errorf("Invitation was sent but cannot be verified; %s", inviteResourceReconcile)
+		return fmt.Errorf("Invitation was sent but cannot be verified.")
 	}
 	var id string
 	for _, i := range invites {
 		if strings.EqualFold(i.Email, m.Email.ValueString()) {
 			if id != "" {
-				return fmt.Errorf("Invitation was sent but its identity is ambiguous; %s", inviteResourceReconcile)
+				return fmt.Errorf("Invitation was sent but its identity is ambiguous.")
 			}
 			id = i.ID
 		}
 	}
 	if id == "" {
-		return fmt.Errorf("Invitation was sent but its identity is unavailable; %s", inviteResourceReconcile)
+		return fmt.Errorf("Invitation was sent but its identity is unavailable.")
 	}
 	if existingIDs[id] {
-		return fmt.Errorf("Invitation was sent but its ID existed before sending; %s", inviteResourceReconcile)
+		return fmt.Errorf("Invitation was sent but its ID existed before sending.")
 	}
 	// The organization list identifies the invitation, so later failures keep its ID.
 	inv, err = r.inventory(ctx, m.OrganizationID.ValueString())
@@ -391,7 +404,7 @@ func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) err
 	for _, w := range inv.workspaces {
 		for _, i := range *w.Invites {
 			if strings.EqualFold(i.Email, m.Email.ValueString()) && i.ID != id {
-				return fmt.Errorf("Invitation was sent but workspace identities disagree; %s", inviteResourceReconcile)
+				return fmt.Errorf("Invitation was sent but workspace identities disagree.")
 			}
 		}
 	}
@@ -400,6 +413,7 @@ func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) err
 	if err != nil || !inviteResourceSameIDs(ids, actual) {
 		return fmt.Errorf("Invitation was sent and its ID is saved, but its workspace set cannot be verified.")
 	}
+	m.Unverified = types.BoolNull()
 	return nil
 }
 func (r *inviteResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -416,8 +430,8 @@ func (r *inviteResource) Create(ctx context.Context, req resource.CreateRequest,
 	}
 	if err := r.create(ctx, &m); err != nil {
 		detail := err.Error()
-		if !m.ID.IsUnknown() {
-			detail += " Check it with the tally_invites data source. To keep it, run terraform untaint; otherwise the next apply replaces it."
+		if m.Unverified.ValueBool() {
+			detail += " " + inviteResourceUnverified
 			resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 		}
 		resp.Diagnostics.AddError("Unable to create invitation", detail)
@@ -426,6 +440,9 @@ func (r *inviteResource) Create(ctx context.Context, req resource.CreateRequest,
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *inviteResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified invitation is not read") {
+		return
+	}
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	if r.client == nil {
@@ -453,6 +470,9 @@ func (r *inviteResource) Read(ctx context.Context, req resource.ReadRequest, res
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *inviteResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified invitation is not updated") {
+		return
+	}
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	if r.client == nil {
@@ -512,9 +532,11 @@ func (r *inviteResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 	if err = r.create(ctx, &m); err != nil {
 		detail := "The previous invitation was cancelled. " + err.Error()
-		if !m.ID.IsUnknown() {
-			detail += " Check the new invitation with the tally_invites data source; the next plan reads it again."
+		if m.Unverified.ValueBool() {
+			detail += " " + inviteResourceUnverified
 			resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+		} else {
+			detail += " " + inviteResourceForget
 		}
 		resp.Diagnostics.AddError("Unable to replace invitation", detail)
 		return
@@ -547,6 +569,9 @@ func (r *inviteResource) cancelInvite(ctx context.Context, org, id string) error
 	return nil
 }
 func (r *inviteResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified invitation is not deleted") {
+		return
+	}
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	if r.client == nil {

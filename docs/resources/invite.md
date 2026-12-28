@@ -24,6 +24,9 @@ An empty `workspace_ids` set is an error. Stop concurrent invitation and members
 | `organization_id` | string | required |
 | `email` | string | required |
 | `workspace_ids` | set(string) | required |
+| `creation_unverified` | bool | computed |
+
+`creation_unverified` is true when a sent invitation could not be verified. `id` is null if the invitation could not be identified. While it is true, the provider rejects reads, updates, and deletes without sending a request, so the invitation is not sent again. See [recovery](../index.md#recovering-from-a-failed-operation).
 
 ## Import
 

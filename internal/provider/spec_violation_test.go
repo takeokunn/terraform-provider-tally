@@ -302,7 +302,7 @@ func TestSpecInviteUnverifiedCreationKeepsID(t *testing.T) {
 		for _, replace := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s_replace_%t", fault, replace), func(t *testing.T) {
 				m := &inviteResourceTransport{createFault: fault}
-				prior, wantID, next := any(nil), "invite1", "terraform untaint"
+				prior, wantID, next := any(nil), "invite1", "terraform state rm"
 				if replace {
 					// The mock numbers a second POST invite2.
 					m.inviteID, m.email, m.workspaces, m.posts = "invite1", "person@example.invalid", []string{"ws1"}, 1
@@ -334,8 +334,84 @@ func TestSpecInviteUnverifiedCreationKeepsID(t *testing.T) {
 				if state.IsNull() || state.As(&fields) != nil || fields["id"].As(&id) != nil || id != wantID {
 					t.Fatalf("known ID was not retained: %v", state)
 				}
+				specInviteRefused(t, srv, typ, m, result.NewState)
 			})
 		}
+	}
+}
+
+// The invitation was sent but cannot be identified, so it is kept without an ID.
+func TestSpecInviteUnidentifiedCreationIsNotResent(t *testing.T) {
+	for _, tc := range []struct {
+		name, fault     string
+		hidden, replace bool
+	}{
+		{name: "hidden_from_both_lists", hidden: true},
+		{name: "hidden_from_both_lists_replace", hidden: true, replace: true},
+		{name: "reused_organization", fault: "reused_organization"},
+		{name: "reused_workspace", fault: "reused_workspace"},
+		{name: "conflicting_workspace", fault: "conflicting_workspace"},
+		{name: "conflicting_workspace_replace", fault: "conflicting_workspace", replace: true},
+		{name: "forbidden_after_post", fault: "forbidden_after_post"},
+		{name: "forbidden_after_post_replace", fault: "forbidden_after_post", replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &inviteResourceTransport{createFault: tc.fault, hideAfterPost: tc.hidden}
+			prior := any(nil)
+			if tc.replace {
+				m.inviteID, m.email, m.workspaces, m.posts = "invite1", "person@example.invalid", []string{"ws1"}, 1
+				prior = "invite1"
+			}
+			srv := testharness.Server(m, []func() resource.Resource{provider.NewInviteResource}, nil)
+			typ := specResourceType(t, srv, "tally_invite")
+			value := func(email string, id any) *tfprotov6.DynamicValue {
+				return specValue(t, typ, map[string]any{"id": id, "organization_id": "org1", "email": email, "workspace_ids": []tftypes.Value{tftypes.NewValue(tftypes.String, "ws1")}})
+			}
+			priorState := specValue(t, typ, nil)
+			if prior != nil {
+				priorState = value("person@example.invalid", prior)
+			}
+			posts := m.posts
+			result, err := srv.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: priorState, PlannedState: value("next@example.invalid", tftypes.UnknownValue), Config: value("next@example.invalid", nil)})
+			if err != nil || len(result.Diagnostics) == 0 || m.posts != posts+1 {
+				t.Fatalf("posts=%d diagnostics=%v %v", m.posts, result.Diagnostics, err)
+			}
+			if detail := formResourceTestDiagnosticText(result.Diagnostics); !strings.Contains(detail, "terraform state rm") || strings.Contains(detail, "untaint") || strings.Contains(detail, "replaces it") {
+				t.Fatalf("recovery steps: %s", detail)
+			}
+			var id *string
+			if err := specAttribute(t, typ, result.NewState, "id").As(&id); err != nil || id != nil {
+				t.Fatalf("unidentified invitation has an ID: %v %v", id, err)
+			}
+			specInviteRefused(t, srv, typ, m, result.NewState)
+		})
+	}
+}
+
+// specInviteRefused checks that a marked state is refused without any request.
+func specInviteRefused(t *testing.T, srv tfprotov6.ProviderServer, typ tftypes.Type, m *inviteResourceTransport, state *tfprotov6.DynamicValue) {
+	t.Helper()
+	ctx := context.Background()
+	var marked bool
+	if err := specAttribute(t, typ, state, "creation_unverified").As(&marked); err != nil || !marked {
+		t.Fatalf("unverified creation is not marked: %v %v", marked, err)
+	}
+	calls, posts := m.calls, m.posts
+	none := specValue(t, typ, nil)
+	read, err := srv.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_invite", CurrentState: state})
+	if err != nil || len(read.Diagnostics) == 0 {
+		t.Fatalf("read was not refused: %v", err)
+	}
+	updated, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: state, PlannedState: state, Config: state})
+	if err != nil || len(updated.Diagnostics) == 0 {
+		t.Fatalf("update was not refused: %v", err)
+	}
+	deleted, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: state, PlannedState: none, Config: none})
+	if err != nil || len(deleted.Diagnostics) == 0 {
+		t.Fatalf("delete was not refused: %v", err)
+	}
+	if m.calls != calls || m.posts != posts {
+		t.Fatalf("requests after refusal: calls %d, posts %d", m.calls-calls, m.posts-posts)
 	}
 }
 
@@ -414,7 +490,7 @@ func TestSpecCreationDiagnosticsGiveNextSteps(t *testing.T) {
 		typ := specResourceType(t, srv, "tally_invite")
 		values := map[string]any{"organization_id": "org1", "email": "person@example.invalid", "workspace_ids": []tftypes.Value{tftypes.NewValue(tftypes.String, "ws1")}}
 		result, err := srv.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: specValue(t, typ, nil), PlannedState: specValue(t, typ, values), Config: specValue(t, typ, values)})
-		if err != nil || !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "untaint") {
+		if err != nil || !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "terraform state rm") {
 			t.Fatalf("diagnostics=%v %v", formResourceTestDiagnosticText(result.Diagnostics), err)
 		}
 	})

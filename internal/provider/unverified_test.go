@@ -21,6 +21,7 @@ func TestUnverifiedCreationRefusesOperations(t *testing.T) {
 		{"tally_workspace", provider.NewWorkspaceResource, map[string]any{"id": "w", "name": "space"}},
 		{"tally_folder", provider.NewFolderResource, map[string]any{"id": "f", "workspace_id": "w", "name": "folder"}},
 		{"tally_webhook", provider.NewWebhookResource, map[string]any{"id": "h", "form_id": "form", "url": "https://example.invalid/hook", "enabled": true}},
+		{"tally_invite", provider.NewInviteResource, map[string]any{"id": "invite1", "organization_id": "org1", "email": "person@example.invalid"}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			requests := 0

@@ -34,6 +34,8 @@ type inviteResourceTransport struct {
 	hideWorkspaceInvite                                 bool
 	attempts                                            map[string]int
 	listsAfterPost                                      int
+	// hideAfterPost omits the sent invitation from both lists.
+	hideAfterPost bool
 }
 
 // reportedEmail answers with another recipient for the sent invitation when the fault covers this list.
@@ -122,6 +124,9 @@ func (m *inviteResourceTransport) RoundTrip(req *http.Request) (*http.Response, 
 			body = string(b)
 		case req.Method == "POST" && strings.HasSuffix(req.URL.Path, "/invites"):
 			m.posts++
+			if m.hideAfterPost {
+				m.hideOrganizationInvite, m.hideWorkspaceInvite = true, true
+			}
 			var input struct {
 				Email        string   `json:"emails"`
 				WorkspaceIDs []string `json:"workspaceIds"`
@@ -638,12 +643,13 @@ func inviteResourceCreationAmbiguity(t *testing.T) {
 			if err != nil || len(result.Diagnostics) == 0 || mock.posts != 1 {
 				t.Fatalf("ambiguous creation accepted or retried: %v %v", result, err)
 			}
-			if result.NewState != nil {
-				isNull, e := result.NewState.IsNull()
-				if e != nil || !isNull {
-					t.Fatal("ambiguous invitation identity was stored")
-				}
+			// The sent invitation is kept without an ID, so that it is not sent again.
+			typ := sch.ResourceSchemas["tally_invite"].ValueType()
+			var id *string
+			if e := specAttribute(t, typ, result.NewState, "id").As(&id); e != nil || id != nil {
+				t.Fatalf("ambiguous invitation identity was stored: %v %v", id, e)
 			}
+			specInviteRefused(t, server, typ, mock, result.NewState)
 		})
 	}
 }
