@@ -14,7 +14,7 @@
             version = "0.0.0";
             src = ./.;
             proxyVendor = true;
-            vendorHash = pkgs.lib.fakeHash;
+            vendorHash = "sha256-09qe+SERWf0bOVCPcYyWNT6M+x7eAdCiA32s8IoBmnQ=";
             doCheck = true;
           };
         in {
