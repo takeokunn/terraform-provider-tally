@@ -1080,6 +1080,23 @@ func formResourceTestCreationOnly(t *testing.T) {
 	if d := p.read(); len(d) != 0 || p.field("folder_id") != "folder1" || p.field("template_id") != "template1" {
 		t.Fatal("creation-only attributes were not retained")
 	}
+	api.readFolder = "folder2"
+	if d := p.read(); len(d) != 0 || p.field("folder_id") != "folder1" {
+		t.Fatal("external folder move changed folder_id")
+	}
+	moved, err := p.server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, ProposedNewState: p.state, Config: config})
+	if err != nil || len(moved.Diagnostics) != 0 || len(moved.RequiresReplace) != 0 {
+		t.Fatal("external folder move did not plan")
+	}
+	prior, err := p.state.Unmarshal(p.typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := moved.PlannedState.Unmarshal(p.typ)
+	if err != nil || !prior.Equal(planned) {
+		t.Fatal("external folder move produced a change")
+	}
+	api.readFolder = ""
 	removed := p.plan(blocks, "DRAFT", nil, nil)
 	if len(removed.Diagnostics) == 0 || len(removed.RequiresReplace) != 0 {
 		t.Fatal("removing creation-only attributes did not fail safely")
@@ -1517,8 +1534,34 @@ func formResourceTestDefaultRenameImport(t *testing.T) {
 	}
 }
 
+func formResourceTestRequiredBlockFields(t *testing.T) {
+	for _, field := range []string{"uuid", "type", "groupUuid", "groupType", "payload"} {
+		t.Run(field, func(t *testing.T) {
+			var text map[string]any
+			if err := json.Unmarshal([]byte(formResourceTestText), &text); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := text[field]; !ok {
+				t.Fatal("fixture lacks the field")
+			}
+			delete(text, field)
+			raw, err := json.Marshal(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := &formResourceTestAPI{}
+			p := formResourceTestNew(t, api)
+			plan := p.plan("["+formResourceTestTitle+","+string(raw)+"]", "DRAFT", nil, nil)
+			if len(plan.Diagnostics) == 0 || len(api.calls) != 0 {
+				t.Fatal("block without a required field was planned")
+			}
+		})
+	}
+}
+
 func TestForm(t *testing.T) {
 	t.Run("updates", formResourceTestUpdateSuite)
+	t.Run("required_block_fields", formResourceTestRequiredBlockFields)
 	api := &formResourceTestAPI{}
 	p := formResourceTestNew(t, api)
 	initial := "[" + formResourceTestTitle + "," + formResourceTestText + "]"
