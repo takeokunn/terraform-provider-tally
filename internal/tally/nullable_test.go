@@ -10,7 +10,7 @@ import (
 )
 
 func TestNullableDropOff(t *testing.T) {
-	client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+	client, err := NewWithTransport(dummyKey, roundTrip(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("null")), Request: r}, nil
 	}))
 	if err != nil {
@@ -31,7 +31,7 @@ func TestNullableDropOff(t *testing.T) {
 
 func TestListAfterIDRejected(t *testing.T) {
 	calls := 0
-	client, err := NewWithTransport("test-key", roundTrip(func(*http.Request) (*http.Response, error) { calls++; return nil, nil }))
+	client, err := NewWithTransport(dummyKey, roundTrip(func(*http.Request) (*http.Response, error) { calls++; return nil, nil }))
 	if err != nil {
 		t.Fatal(err)
 	}

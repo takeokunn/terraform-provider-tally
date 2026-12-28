@@ -21,7 +21,7 @@ func TestDataSourceRedaction(t *testing.T) {
 		{GetSubmission, `{"submission":{"id":"s","locale":"marker-locale","responses":[{"answer":"marker-secret"}],"pdfUrl":"marker-secret"},"questions":[{"id":"q","type":"TEXT","title":"marker-title","unknown":"marker-secret"}]}`, map[string]string{"formId": "f", "submissionId": "s"}, nil, []string{`"id":"s"`}},
 		{ListWebhookEvents, `{"page":1,"limit":1,"hasMore":false,"totalNumberOfEvents":1,"events":[{"id":"e","webhookId":"w","payload":{"answer":"marker-secret"},"response":"marker-secret"}]}`, map[string]string{"webhookId": "w"}, url.Values{"page": {"1"}}, []string{`"webhookId":"w"`}},
 	} {
-		client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+		client, err := NewWithTransport(dummyKey, roundTrip(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
 		}))
 		if err != nil {
@@ -53,7 +53,7 @@ func TestDataSourceBlockFilter(t *testing.T) {
 func TestDataSourceListMetadata(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		calls := 0
-		client, err := NewWithTransport("test-key", roundTrip(func(r *http.Request) (*http.Response, error) {
+		client, err := NewWithTransport(dummyKey, roundTrip(func(r *http.Request) (*http.Response, error) {
 			calls++
 			body := `{"page":1,"limit":1,"hasMore":true,"totalNumberOfSubmissionsPerFilter":{"all":2,"unknown":"marker-secret"},"questions":[{"id":"q","title":"Title","unknown":"marker-secret"}],"submissions":[{"id":"a","locale":"en","responses":[{"answer":"marker-secret"}]}]}`
 			status := 200
