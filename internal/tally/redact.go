@@ -1,6 +1,9 @@
 package tally
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 type submissionMetadata struct {
 	ID          string `json:"id"`
@@ -110,7 +113,9 @@ func redactResponse(op Operation, data []byte) ([]byte, error) {
 			if err := json.Unmarshal(raw, &settings); err != nil || settings == nil {
 				return nil, &Error{Kind: Malformed}
 			}
-			delete(settings, "password")
+			if value, ok := settings["password"]; ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				delete(settings, "password")
+			}
 			var err error
 			value["settings"], err = json.Marshal(settings)
 			if err != nil {

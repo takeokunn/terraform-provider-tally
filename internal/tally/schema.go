@@ -36,6 +36,12 @@ func validBody(opName Operation, body []byte) bool {
 			schemas.err = err
 			return
 		}
+		settings := doc.Components.Schemas["FormSettings"]
+		if settings == nil || settings.Value == nil || settings.Value.Properties["styles"] == nil {
+			schemas.err = &Error{Kind: Invalid}
+			return
+		}
+		settings.Value.Properties["styles"].Value = openapi3.NewOneOfSchema(openapi3.NewStringSchema(), openapi3.NewObjectSchema()).WithNullable()
 		schemas.byOperation = make(map[Operation]*openapi3.Schema)
 		for name, entry := range operations {
 			if entry.excluded {

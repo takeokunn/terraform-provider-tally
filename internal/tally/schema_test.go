@@ -34,3 +34,18 @@ func TestValidateRequestBody(t *testing.T) {
 		})
 	}
 }
+
+func TestFormStylesSchema(t *testing.T) {
+	for _, body := range []string{
+		`{"settings":{"styles":"css"}}`,
+		`{"settings":{"styles":{"color":"blue"}}}`,
+		`{"settings":{"styles":null}}`,
+	} {
+		if !validBody(UpdateForm, []byte(body)) {
+			t.Fatal("valid styles rejected")
+		}
+	}
+	if validBody(UpdateForm, []byte(`{"settings":{"styles":true}}`)) {
+		t.Fatal("invalid styles accepted")
+	}
+}

@@ -23,3 +23,16 @@ func TestResponseRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestFormPasswordRedaction(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`{"settings":{"password":null}}`, `"password":null`},
+		{`{"settings":{"password":"hidden-value"}}`, `"settings":{}`},
+		{`{"settings":{}}`, `"settings":{}`},
+	} {
+		out, err := redactResponse(GetForm, []byte(tc.input))
+		if err != nil || !strings.Contains(string(out), tc.want) || strings.Contains(string(out), "hidden-value") {
+			t.Fatal("form password redaction failed")
+		}
+	}
+}
