@@ -26,7 +26,9 @@ An empty `workspace_ids` set is an error. Stop concurrent invitation and members
 | `workspace_ids` | set(string) | required |
 | `creation_unverified` | bool | computed |
 
-`creation_unverified` is true when a sent invitation could not be verified. `id` is null if the invitation could not be identified. While it is true, the provider rejects reads, updates, and deletes without sending a request, so the invitation is not sent again. See [recovery](../index.md#recovering-from-a-failed-operation).
+`creation_unverified` is true when a sent invitation could not be verified. `id` is null if the invitation could not be identified. While it is true, the provider rejects reads, updates, and deletes without sending a request. See [recovery](../index.md#recovering-from-a-failed-operation).
+
+Do not use `create_before_destroy` and `-refresh=false` together. With both, Terraform does not give the provider the previous state before it creates the replacement, so the recipient gets the invitation email twice.
 
 ## Import
 
