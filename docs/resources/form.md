@@ -39,6 +39,7 @@ If a new form cannot be verified after creation, the provider refuses to delete 
 | `password_wo` | string | optional, write-only |
 | `password_clear_wo` | bool | optional, write-only |
 | `password_version` | number | optional |
+| `creation_unverified` | bool | computed |
 
 ## Import
 

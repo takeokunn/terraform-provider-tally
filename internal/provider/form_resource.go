@@ -29,6 +29,7 @@ type formResourceModel struct {
 	Password        types.String          `tfsdk:"password_wo"`
 	PasswordClear   types.Bool            `tfsdk:"password_clear_wo"`
 	PasswordVersion types.Int64           `tfsdk:"password_version"`
+	Unverified      types.Bool            `tfsdk:"creation_unverified"`
 }
 type formResourceAPI struct {
 	ID             string          `json:"id"`
@@ -46,18 +47,19 @@ func (r *formResource) Metadata(_ context.Context, req resource.MetadataRequest,
 }
 func (r *formResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
-		"id":                schema.StringAttribute{Computed: true},
-		"name":              schema.StringAttribute{Computed: true},
-		"workspace_id":      schema.StringAttribute{Optional: true, Computed: true},
-		"folder_id":         schema.StringAttribute{Optional: true},
-		"template_id":       schema.StringAttribute{Optional: true},
-		"status":            schema.StringAttribute{Optional: true, Computed: true},
-		"blocks_json":       schema.StringAttribute{Optional: true, Computed: true, CustomType: formResourceJSONType{}},
-		"settings_json":     schema.StringAttribute{Optional: true, CustomType: formResourceJSONType{}, Description: "Managed settings as JSON. Removing a key stops managing it. An update sends only the listed keys and reports an error if other settings disappear. For a form with a password, change password_version and provide password_wo when updating settings. If a managed key disappears from the API, remove it from configuration and apply with -refresh=false. Changes made outside Terraform between read and update may be overwritten."},
-		"question_titles":   schema.MapAttribute{Optional: true, ElementType: types.StringType},
-		"password_wo":       schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true, Description: "Form password. This value is not stored in state; change password_version to update it."},
-		"password_clear_wo": schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Set to true with a changed password_version to clear the password."},
-		"password_version":  schema.Int64Attribute{Optional: true, Description: "Set an integer with a password. Change it with password_wo or the clear flag to update it, including when updating settings on a password-protected form."},
+		"id":                  schema.StringAttribute{Computed: true},
+		"name":                schema.StringAttribute{Computed: true},
+		"workspace_id":        schema.StringAttribute{Optional: true, Computed: true},
+		"folder_id":           schema.StringAttribute{Optional: true},
+		"template_id":         schema.StringAttribute{Optional: true},
+		"status":              schema.StringAttribute{Optional: true, Computed: true},
+		"blocks_json":         schema.StringAttribute{Optional: true, Computed: true, CustomType: formResourceJSONType{}},
+		"settings_json":       schema.StringAttribute{Optional: true, CustomType: formResourceJSONType{}, Description: "Managed settings as JSON. Removing a key stops managing it. An update sends only the listed keys and reports an error if other settings disappear. For a form with a password, change password_version and provide password_wo when updating settings. If a managed key disappears from the API, remove it from configuration and apply with -refresh=false. Changes made outside Terraform between read and update may be overwritten."},
+		"question_titles":     schema.MapAttribute{Optional: true, ElementType: types.StringType},
+		"password_wo":         schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true, Description: "Form password. This value is not stored in state; change password_version to update it."},
+		"password_clear_wo":   schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Set to true with a changed password_version to clear the password."},
+		"password_version":    schema.Int64Attribute{Optional: true, Description: "Set an integer with a password. Change it with password_wo or the clear flag to update it, including when updating settings on a password-protected form."},
+		"creation_unverified": schema.BoolAttribute{Computed: true, Description: "True when a created form could not be verified. Terraform does not delete such a form. Recover with terraform state rm and terraform import."},
 	}}
 }
 func (r *formResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -352,6 +354,10 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		plan.WorkspaceID = old.WorkspaceID
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("workspace_id"), plan.WorkspaceID)...)
 	}
+	if hasPrior {
+		plan.Unverified = old.Unverified
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("creation_unverified"), plan.Unverified)...)
+	}
 	var writes []string
 	questionsUnknown := plan.Questions.IsUnknown()
 	if !questionsUnknown && !plan.Questions.IsNull() {
@@ -526,7 +532,7 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	m.PasswordVersion = types.Int64Null()
 	m.Password = types.StringNull()
 	m.PasswordClear = types.BoolNull()
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, formResourceUnverified, []byte("true"))...)
+	m.Unverified = types.BoolValue(true)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -552,15 +558,9 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 		}
 	}
 	m.PasswordVersion = passwordVersion
+	m.Unverified = types.BoolNull()
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, formResourceUnverified, nil)...)
 }
-
-// formResourceUnverified is the private state key of a created form that was never read back as configured.
-const formResourceUnverified = "unverified_create"
 
 const formResourceRecovery = "Terraform will not delete this form. Check the ID in Terraform state against Tally, then run terraform state rm on this resource and terraform import with that ID. If the form does not exist, run terraform state rm only."
 
@@ -682,12 +682,9 @@ func (r *formResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 		resp.Diagnostics.AddError("Invalid form ID", "The form ID is missing or invalid.")
 		return
 	}
-	unverified, diagnostics := req.Private.GetKey(ctx, formResourceUnverified)
-	resp.Diagnostics.Append(diagnostics...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if unverified != nil {
+	// The marker is a state value because Terraform does not pass stored private
+	// state to the delete half of a replacement.
+	if m.Unverified.ValueBool() {
 		resp.Diagnostics.AddError("Unverified form is not deleted", "This form was never verified after its creation. "+formResourceRecovery)
 		return
 	}

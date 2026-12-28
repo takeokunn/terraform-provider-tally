@@ -449,7 +449,8 @@ func formResourceTestUnverifiedCreate(t *testing.T) {
 				t.Fatalf("refresh: %v %v", refreshed, err)
 			}
 			before := len(api.calls)
-			deleted, err := p.server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: refreshed.NewState, PlannedState: p.null(), Config: p.null(), PlannedPrivate: refreshed.Private})
+			// Terraform does not pass the stored private state to the delete half of a replacement.
+			deleted, err := p.server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: refreshed.NewState, PlannedState: p.null(), Config: p.null()})
 			if err != nil || !formResourceTestHasErrors(deleted.Diagnostics) || !p.hasID(deleted.NewState) || !api.exists {
 				t.Fatalf("unverified form was deleted: %v %v", deleted, err)
 			}
