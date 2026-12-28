@@ -30,6 +30,7 @@ type inviteResourceTransport struct {
 	faultMethod                                         string
 	faultStatus                                         int
 	lowercaseEmail                                      bool
+	hideWorkspaceInvite                                 bool
 	attempts                                            map[string]int
 }
 
@@ -89,7 +90,7 @@ func (m *inviteResourceTransport) RoundTrip(req *http.Request) (*http.Response, 
 						invites = append(invites, map[string]any{"id": "invite1", "email": "person@example.invalid", "workspaceIds": []string{"ws1"}})
 					}
 					for _, workspace := range m.workspaces {
-						if workspace == id && m.inviteID != "" && !(m.duplicateFirstAndOmitSecond && id == "ws2") {
+						if workspace == id && m.inviteID != "" && !m.hideWorkspaceInvite && !(m.duplicateFirstAndOmitSecond && id == "ws2") {
 							invites = append(invites, map[string]any{"id": m.inviteID, "email": m.email, "workspaceIds": m.workspaces})
 							if m.duplicateFirstAndOmitSecond && id == "ws1" {
 								invites = append(invites, map[string]any{"id": m.inviteID, "email": m.email, "workspaceIds": m.workspaces})
@@ -189,8 +190,66 @@ func inviteResourceNormalizedEmailPlan(t *testing.T) {
 	}
 }
 
+func inviteResourceOrganizationOnlyDuplicate(t *testing.T) {
+	ctx := context.Background()
+	mock := &inviteResourceTransport{inviteID: "invite1", email: "person@example.invalid", workspaces: []string{"ws1"}, hideWorkspaceInvite: true}
+	server := testharness.Server(mock, []func() resource.Resource{provider.NewInviteResource}, nil)
+	sch, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil || len(sch.Diagnostics) != 0 {
+		t.Fatalf("schema: %v %v", sch, err)
+	}
+	configured, err := server.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: webhookResourceDynamic(map[string]any{})})
+	if err != nil || len(configured.Diagnostics) != 0 {
+		t.Fatalf("configure: %v %v", configured, err)
+	}
+	config := map[string]any{"id": nil, "organization_id": "org1", "email": "person@example.invalid", "workspace_ids": []string{"ws1"}}
+	plan, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_invite", PriorState: webhookResourceDynamic(nil), ProposedNewState: webhookResourceDynamic(config), Config: webhookResourceDynamic(config)})
+	if err != nil || len(plan.Diagnostics) != 0 {
+		t.Fatalf("plan: %v %v", plan, err)
+	}
+	result, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: webhookResourceDynamic(nil), PlannedState: plan.PlannedState, Config: webhookResourceDynamic(config)})
+	if err != nil || len(result.Diagnostics) == 0 || mock.attempts["POST"] != 0 {
+		t.Fatal("organization-only duplicate permitted an invitation")
+	}
+}
+
+func inviteResourceChangedBeforeUpdate(t *testing.T) {
+	ctx := context.Background()
+	mock := &inviteResourceTransport{inviteID: "invite1", email: "person@example.invalid", workspaces: []string{"ws1"}}
+	server := testharness.Server(mock, []func() resource.Resource{provider.NewInviteResource}, nil)
+	sch, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil || len(sch.Diagnostics) != 0 {
+		t.Fatalf("schema: %v %v", sch, err)
+	}
+	configured, err := server.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: webhookResourceDynamic(map[string]any{})})
+	if err != nil || len(configured.Diagnostics) != 0 {
+		t.Fatalf("configure: %v %v", configured, err)
+	}
+	imported, err := server.ImportResourceState(ctx, &tfprotov6.ImportResourceStateRequest{TypeName: "tally_invite", ID: "org1/invite1"})
+	if err != nil || len(imported.Diagnostics) != 0 || len(imported.ImportedResources) != 1 {
+		t.Fatalf("import: %v %v", imported, err)
+	}
+	read, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_invite", CurrentState: imported.ImportedResources[0].State})
+	if err != nil || len(read.Diagnostics) != 0 {
+		t.Fatalf("read: %v %v", read, err)
+	}
+	config := map[string]any{"id": nil, "organization_id": "org1", "email": "person@example.invalid", "workspace_ids": []string{"ws1", "ws2"}}
+	proposed := map[string]any{"id": "invite1", "organization_id": "org1", "email": "person@example.invalid", "workspace_ids": []string{"ws1", "ws2"}}
+	plan, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_invite", PriorState: read.NewState, ProposedNewState: webhookResourceDynamic(proposed), Config: webhookResourceDynamic(config)})
+	if err != nil || len(plan.Diagnostics) != 0 {
+		t.Fatalf("plan: %v %v", plan, err)
+	}
+	mock.workspaces = []string{"ws2"}
+	result, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: read.NewState, PlannedState: plan.PlannedState, Config: webhookResourceDynamic(config)})
+	if err != nil || len(result.Diagnostics) == 0 || mock.attempts["DELETE"] != 0 || mock.attempts["POST"] != 0 {
+		t.Fatal("changed old invitation permitted cancellation or reinvitation")
+	}
+}
+
 func TestInvite(t *testing.T) {
 	t.Run("normalized_email_plan", inviteResourceNormalizedEmailPlan)
+	t.Run("organization_only_duplicate", inviteResourceOrganizationOnlyDuplicate)
+	t.Run("changed_before_update", inviteResourceChangedBeforeUpdate)
 	t.Run("operation_sequences", inviteResourceSequences)
 	t.Run("delete_verification_failure", inviteResourceDeleteFailure)
 	t.Run("creation_ambiguity", inviteResourceCreationAmbiguity)
@@ -263,6 +322,9 @@ func TestInvite(t *testing.T) {
 	}
 	if !strings.Contains(webhookResourceDiagnostics(memberRead.Diagnostics), "terraform state rm") {
 		t.Fatal("member diagnostic omitted state removal guidance")
+	}
+	if strings.Contains(webhookResourceDiagnostics(memberRead.Diagnostics), config["email"].(string)) {
+		t.Fatal("member diagnostic exposed the recipient")
 	}
 	if memberRead.NewState == nil {
 		t.Fatal("member conflict removed state")

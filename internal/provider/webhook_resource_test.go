@@ -730,11 +730,19 @@ func webhookResourceRequestFailures(t *testing.T) {
 					t.Fatalf("configure: %v %v", configured, err)
 				}
 				config := map[string]any{"id": nil, "form_id": "form1", "url": "https://example.invalid/changed", "event_types": []string{"FORM_RESPONSE"}, "enabled": true, "external_subscriber": nil, "signing_secret_wo": nil, "signing_secret_clear_wo": nil, "signing_secret_version": nil, "headers_wo": nil, "headers_clear_wo": nil, "headers_version": nil}
+				if method == "PATCH" {
+					config["signing_secret_wo"] = "signing-value"
+					config["signing_secret_version"] = 1
+					config["headers_wo"] = map[string]string{"X-Token": "header-value"}
+					config["headers_version"] = 1
+				}
 				prior := webhookResourceDynamic(nil)
 				proposed := map[string]any{}
 				for k, v := range config {
 					proposed[k] = v
 				}
+				proposed["signing_secret_wo"] = nil
+				proposed["headers_wo"] = nil
 				if method != "POST" {
 					mock.exists = true
 					imported, e := server.ImportResourceState(ctx, &tfprotov6.ImportResourceStateRequest{TypeName: "tally_webhook", ID: "form1/hook1"})
@@ -765,6 +773,9 @@ func webhookResourceRequestFailures(t *testing.T) {
 				result, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_webhook", PriorState: prior, PlannedState: planned, Config: requestConfig})
 				if err != nil || len(result.Diagnostics) == 0 || mock.attempts[method] != 1 {
 					t.Fatal("failed request was retried or not diagnosed")
+				}
+				if webhookResourceSecretBytes([]byte(webhookResourceDiagnostics(result.Diagnostics))) {
+					t.Fatal("failed request exposed a secret in diagnostics")
 				}
 				if method != "POST" {
 					if result.NewState == nil {
