@@ -106,9 +106,16 @@ func webhookResourceCheckNew(ctx context.Context, m webhookResourceModel) error 
 			return err
 		}
 	}
-	if known(m.Events) && !slices.ContainsFunc(m.Events.Elements(), attr.Value.IsUnknown) {
-		if _, err := webhookResourceEvents(ctx, m.Events); err != nil {
-			return err
+	if known(m.Events) {
+		elements := m.Events.Elements()
+		if !slices.ContainsFunc(elements, attr.Value.IsUnknown) {
+			if _, err := webhookResourceEvents(ctx, m.Events); err != nil {
+				return err
+			}
+		} else if slices.ContainsFunc(elements, func(v attr.Value) bool {
+			return !v.IsUnknown() && !v.Equal(types.StringValue("FORM_RESPONSE"))
+		}) {
+			return fmt.Errorf("event_types must contain FORM_RESPONSE.")
 		}
 	}
 	if known(m.Enabled) && !m.Enabled.ValueBool() {

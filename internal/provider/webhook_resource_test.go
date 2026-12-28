@@ -385,6 +385,10 @@ func webhookResourceReplacementCreationConditions(t *testing.T) {
 		"disabled_with_unknown_form":   {map[string]any{"enabled": false}, map[string]tftypes.Value{"form_id": unknownString}},
 		"secret_version_without_value": {map[string]any{"signing_secret_version": 1}, nil},
 		"header_version_without_value": {map[string]any{"headers_version": 1}, nil},
+		"invalid_event_with_unknown": {nil, map[string]tftypes.Value{"event_types": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{
+			tftypes.NewValue(tftypes.String, "INVALID"),
+			unknownString,
+		})}},
 		"duplicate_name_with_unknown_value": {map[string]any{"headers_version": 1}, map[string]tftypes.Value{"headers_wo": headers(map[string]tftypes.Value{
 			"X-Token": unknownString,
 			"x-token": tftypes.NewValue(tftypes.String, "header-value"),
@@ -399,10 +403,14 @@ func webhookResourceReplacementCreationConditions(t *testing.T) {
 		changes  map[string]any
 		unknowns map[string]tftypes.Value
 	}{
-		"form_id":        {nil, map[string]tftypes.Value{"form_id": unknownString}},
-		"url":            {nil, map[string]tftypes.Value{"url": unknownString}},
-		"enabled":        {nil, map[string]tftypes.Value{"enabled": tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue)}},
-		"event_element":  {nil, map[string]tftypes.Value{"event_types": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{unknownString})}},
+		"form_id":       {nil, map[string]tftypes.Value{"form_id": unknownString}},
+		"url":           {nil, map[string]tftypes.Value{"url": unknownString}},
+		"enabled":       {nil, map[string]tftypes.Value{"enabled": tftypes.NewValue(tftypes.Bool, tftypes.UnknownValue)}},
+		"event_element": {nil, map[string]tftypes.Value{"event_types": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{unknownString})}},
+		"required_event_with_unknown": {nil, map[string]tftypes.Value{"event_types": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{
+			tftypes.NewValue(tftypes.String, "FORM_RESPONSE"),
+			unknownString,
+		})}},
 		"secret":         {map[string]any{"signing_secret_version": 1}, map[string]tftypes.Value{"signing_secret_wo": unknownString}},
 		"secret_version": {nil, map[string]tftypes.Value{"signing_secret_version": unknownNumber}},
 		"header_element": {map[string]any{"headers_version": 1}, map[string]tftypes.Value{"headers_wo": headers(map[string]tftypes.Value{"X-Token": unknownString})}},
@@ -413,6 +421,24 @@ func webhookResourceReplacementCreationConditions(t *testing.T) {
 			t.Errorf("unknown %s was rejected: %s", name, webhookResourceDiagnostics(plan.Diagnostics))
 		}
 	}
+	t.Run("replacement_with_state_and_unknowns", func(t *testing.T) {
+		config, proposed := map[string]any{}, map[string]any{}
+		for k, v := range base {
+			config[k] = v
+			proposed[k] = v
+		}
+		config["headers_version"], proposed["headers_version"] = 1, 1
+		proposed["id"] = "hook1"
+		unknowns := map[string]tftypes.Value{"form_id": unknownString, "url": unknownString}
+		configUnknowns := map[string]tftypes.Value{"form_id": unknownString, "url": unknownString, "headers_wo": headers(map[string]tftypes.Value{"X-Token": unknownString})}
+		plan, e := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: read.NewState, ProposedNewState: value(proposed, unknowns), Config: value(config, configUnknowns)})
+		if e != nil || len(plan.Diagnostics) != 0 {
+			t.Fatalf("replacement plan with state: %v %v", plan, e)
+		}
+		if len(plan.RequiresReplace) == 0 {
+			t.Fatal("unknown form_id did not require replacement")
+		}
+	})
 	if mock.calls != calls {
 		t.Fatal("planning sent a request")
 	}
