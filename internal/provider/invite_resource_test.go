@@ -47,7 +47,7 @@ func (m *inviteResourceTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return &http.Response{StatusCode: m.faultStatus, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
 	}
 	status, body := 200, ""
-	if m.forbidden {
+	if m.forbidden || (m.createFault == "workspaces_forbidden_after_post" && m.attempts["POST"] > 0 && req.URL.Path == "/workspaces") {
 		status = 403
 	} else {
 		switch {
@@ -604,7 +604,7 @@ func inviteResourceRequestFailures(t *testing.T) {
 
 func inviteResourceCreationAmbiguity(t *testing.T) {
 	ctx := context.Background()
-	for _, fault := range []string{"reused_organization", "reused_workspace", "conflicting_workspace", "forbidden_after_post", "wrong_workspaces"} {
+	for _, fault := range []string{"reused_organization", "reused_workspace", "conflicting_workspace", "forbidden_after_post"} {
 		t.Run(fault, func(t *testing.T) {
 			mock := &inviteResourceTransport{createFault: fault}
 			server := testharness.Server(mock, []func() resource.Resource{provider.NewInviteResource}, nil)

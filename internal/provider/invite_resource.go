@@ -112,6 +112,24 @@ func inviteResourceInput(ctx context.Context, m inviteResourceModel) ([]string, 
 	return ids, nil
 }
 
+func (r *inviteResource) organizationInvites(ctx context.Context, org string) ([]inviteResourceInvite, error) {
+	var invites []inviteResourceInvite
+	if err := r.client.Do(ctx, tally.Request{Operation: tally.ListInvites, ExpectedStatus: 200, IDs: map[string]string{"organizationId": org}}, &invites); err != nil {
+		return nil, err
+	}
+	if invites == nil {
+		return nil, fmt.Errorf("Organization invitations cannot be verified.")
+	}
+	seen := map[string]bool{}
+	for _, i := range invites {
+		if !inviteResourceIDPattern.MatchString(i.ID) || i.Email == "" || i.OrganizationID != org || seen[i.ID] {
+			return nil, fmt.Errorf("Organization invitation identity cannot be verified.")
+		}
+		seen[i.ID] = true
+	}
+	return invites, nil
+}
+
 func (r *inviteResource) inventory(ctx context.Context, org string) (*inviteResourceInventory, error) {
 	if !inviteResourceIDPattern.MatchString(org) {
 		return nil, fmt.Errorf("Invalid organization ID.")
@@ -128,19 +146,11 @@ func (r *inviteResource) inventory(ctx context.Context, org string) (*inviteReso
 			return nil, fmt.Errorf("Organization user email is missing.")
 		}
 	}
-	if err := r.client.Do(ctx, tally.Request{Operation: tally.ListInvites, ExpectedStatus: 200, IDs: map[string]string{"organizationId": org}}, &inv.invites); err != nil {
+	invites, err := r.organizationInvites(ctx, org)
+	if err != nil {
 		return nil, err
 	}
-	if inv.invites == nil {
-		return nil, fmt.Errorf("Organization invitations cannot be verified.")
-	}
-	seen := map[string]bool{}
-	for _, i := range inv.invites {
-		if !inviteResourceIDPattern.MatchString(i.ID) || i.Email == "" || i.OrganizationID != org || seen[i.ID] {
-			return nil, fmt.Errorf("Organization invitation identity cannot be verified.")
-		}
-		seen[i.ID] = true
-	}
+	inv.invites = invites
 	items, err := r.client.List(ctx, tally.Request{Operation: tally.ListWorkspaces, ExpectedStatus: 200})
 	if err != nil {
 		return nil, err
@@ -307,6 +317,7 @@ func inviteResourceSet(ctx context.Context, m *inviteResourceModel, i inviteReso
 	return nil
 }
 func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) error {
+	m.ID = types.StringUnknown()
 	ids, err := inviteResourceInput(ctx, *m)
 	if err != nil {
 		return err
@@ -331,12 +342,12 @@ func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) err
 	if err != nil {
 		return fmt.Errorf("Invitation outcome is unknown; %s", inviteResourceReconcile)
 	}
-	inv, err = r.inventory(ctx, m.OrganizationID.ValueString())
+	invites, err := r.organizationInvites(ctx, m.OrganizationID.ValueString())
 	if err != nil {
 		return fmt.Errorf("Invitation was sent but cannot be verified; %s", inviteResourceReconcile)
 	}
 	var id string
-	for _, i := range inv.invites {
+	for _, i := range invites {
 		if strings.EqualFold(i.Email, m.Email.ValueString()) {
 			if id != "" {
 				return fmt.Errorf("Invitation was sent but its identity is ambiguous; %s", inviteResourceReconcile)
@@ -350,6 +361,12 @@ func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) err
 	if existingIDs[id] {
 		return fmt.Errorf("Invitation was sent but its ID existed before sending; %s", inviteResourceReconcile)
 	}
+	// The organization list identifies the invitation, so later failures keep its ID.
+	inv, err = r.inventory(ctx, m.OrganizationID.ValueString())
+	if err != nil {
+		m.ID = types.StringValue(id)
+		return fmt.Errorf("Invitation was sent and its ID is saved, but it cannot be verified.")
+	}
 	for _, w := range inv.workspaces {
 		for _, i := range *w.Invites {
 			if strings.EqualFold(i.Email, m.Email.ValueString()) && i.ID != id {
@@ -357,11 +374,11 @@ func (r *inviteResource) create(ctx context.Context, m *inviteResourceModel) err
 			}
 		}
 	}
-	i, actual, err := inv.pending(id)
+	m.ID = types.StringValue(id)
+	_, actual, err := inv.pending(id)
 	if err != nil || !inviteResourceSameIDs(ids, actual) {
-		return fmt.Errorf("Invitation was sent but its workspace set cannot be verified; %s", inviteResourceReconcile)
+		return fmt.Errorf("Invitation was sent and its ID is saved, but its workspace set cannot be verified.")
 	}
-	m.ID = types.StringValue(i.ID)
 	return nil
 }
 func (r *inviteResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -377,7 +394,12 @@ func (r *inviteResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 	if err := r.create(ctx, &m); err != nil {
-		resp.Diagnostics.AddError("Unable to create invitation", err.Error())
+		detail := err.Error()
+		if !m.ID.IsUnknown() {
+			detail += " Check it with the tally_invites data source. To keep it, run terraform untaint; otherwise the next apply replaces it."
+			resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+		}
+		resp.Diagnostics.AddError("Unable to create invitation", detail)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
@@ -463,17 +485,17 @@ func (r *inviteResource) Update(ctx context.Context, req resource.UpdateRequest,
 		}
 		return
 	}
-	err = r.cancelInvite(ctx, prior.OrganizationID.ValueString(), prior.ID.ValueString())
-	if err == nil {
-		err = r.create(ctx, &m)
-		if err != nil {
-			err = fmt.Errorf("The previous invitation was cancelled. %w", err)
-		}
-	} else {
-		err = fmt.Errorf("Check the invitation with the tally_invites data source before applying again; if it was cancelled, run terraform state rm first. %w", err)
+	if err = r.cancelInvite(ctx, prior.OrganizationID.ValueString(), prior.ID.ValueString()); err != nil {
+		resp.Diagnostics.AddError("Unable to replace invitation", "Check the invitation with the tally_invites data source before applying again; if it was cancelled, run terraform state rm first. "+err.Error())
+		return
 	}
-	if err != nil {
-		resp.Diagnostics.AddError("Unable to replace invitation", err.Error())
+	if err = r.create(ctx, &m); err != nil {
+		detail := "The previous invitation was cancelled. " + err.Error()
+		if !m.ID.IsUnknown() {
+			detail += " Check the new invitation with the tally_invites data source; the next plan reads it again."
+			resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+		}
+		resp.Diagnostics.AddError("Unable to replace invitation", detail)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)

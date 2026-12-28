@@ -3,6 +3,7 @@ package provider_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -292,6 +293,49 @@ func TestSpecInviteReplacementConfirmsCancellation(t *testing.T) {
 	}
 }
 
+// A uniquely listed new invitation is kept even when the checks after it fail.
+func TestSpecInviteUnverifiedCreationKeepsID(t *testing.T) {
+	for _, fault := range []string{"wrong_workspaces", "workspaces_forbidden_after_post"} {
+		for _, replace := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s_replace_%t", fault, replace), func(t *testing.T) {
+				m := &inviteResourceTransport{createFault: fault}
+				prior, wantID, next := any(nil), "invite1", "terraform untaint"
+				if replace {
+					// The mock numbers a second POST invite2.
+					m.inviteID, m.email, m.workspaces, m.posts = "invite1", "person@example.invalid", []string{"ws1"}, 1
+					prior, wantID, next = "invite1", "invite2", "tally_invites"
+				}
+				srv := testharness.Server(m, []func() resource.Resource{provider.NewInviteResource}, nil)
+				typ := specResourceType(t, srv, "tally_invite")
+				value := func(email string, id any) *tfprotov6.DynamicValue {
+					return specValue(t, typ, map[string]any{"id": id, "organization_id": "org1", "email": email, "workspace_ids": []tftypes.Value{tftypes.NewValue(tftypes.String, "ws1")}})
+				}
+				priorState := specValue(t, typ, nil)
+				if prior != nil {
+					priorState = value("person@example.invalid", prior)
+				}
+				posts := m.posts
+				result, err := srv.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: priorState, PlannedState: value("next@example.invalid", tftypes.UnknownValue), Config: value("next@example.invalid", nil)})
+				if err != nil || len(result.Diagnostics) == 0 || m.posts != posts+1 {
+					t.Fatalf("posts=%d diagnostics=%v %v", m.posts, result.Diagnostics, err)
+				}
+				if detail := formResourceTestDiagnosticText(result.Diagnostics); !strings.Contains(detail, next) {
+					t.Fatalf("no next step: %s", detail)
+				}
+				state, err := result.NewState.Unmarshal(typ)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]tftypes.Value
+				var id string
+				if state.IsNull() || state.As(&fields) != nil || fields["id"].As(&id) != nil || id != wantID {
+					t.Fatalf("known ID was not retained: %v", state)
+				}
+			})
+		}
+	}
+}
+
 func specResourceType(t *testing.T, srv tfprotov6.ProviderServer, name string) tftypes.Type {
 	t.Helper()
 	ctx := context.Background()
@@ -356,7 +400,7 @@ func TestSpecCreationDiagnosticsGiveNextSteps(t *testing.T) {
 		typ := specResourceType(t, srv, "tally_invite")
 		values := map[string]any{"organization_id": "org1", "email": "person@example.invalid", "workspace_ids": []tftypes.Value{tftypes.NewValue(tftypes.String, "ws1")}}
 		result, err := srv.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_invite", PriorState: specValue(t, typ, nil), PlannedState: specValue(t, typ, values), Config: specValue(t, typ, values)})
-		if err != nil || !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "import") {
+		if err != nil || !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "untaint") {
 			t.Fatalf("diagnostics=%v %v", formResourceTestDiagnosticText(result.Diagnostics), err)
 		}
 	})
