@@ -59,10 +59,17 @@ type formResourceTestAPI struct {
 	questionNoTitle   map[string]bool
 	questionWrongForm bool
 	hasDraftBlocks    bool
+	blockMode         string
+	hidePassword      bool
+	fault             string
+	patchSeen         bool
 }
 
 func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, error) {
 	a.calls = append(a.calls, req.Method+" "+req.URL.Path)
+	if a.patchSeen && req.Method == "GET" && ((a.fault == "get-form" && req.URL.Path == "/forms/form1") || (a.fault == "get-questions" && req.URL.Path == "/forms/form1/questions")) {
+		return &http.Response{StatusCode: 403, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+	}
 	if req.Method == a.failMethod && a.failures > 0 {
 		a.failures--
 		if a.failStatus == 0 {
@@ -121,6 +128,15 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				break
 			}
 			value = map[string]any{"id": "form1", "workspaceId": "work1", "status": a.status, "name": a.name, "blocks": a.blocks, "settings": a.settings}
+			if a.hidePassword && a.settings != nil {
+				settings := make(map[string]any, len(a.settings))
+				for key, item := range a.settings {
+					if key != "password" {
+						settings[key] = item
+					}
+				}
+				value.(map[string]any)["settings"] = settings
+			}
 			if a.hasDraftBlocks {
 				value.(map[string]any)["hasDraftBlocks"] = true
 			}
@@ -179,7 +195,14 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				return nil, fmt.Errorf("invalid question JSON")
 			}
 			a.questions[id] = body.Title
+			a.patchSeen = true
 			value = map[string]any{"id": id, "formId": "form1", "title": body.Title}
+			if a.fault == "wrong-id" {
+				value = map[string]any{"id": "wrong"}
+			}
+			if a.questionMode == "mention" {
+				a.settings["styles"] = map[string]any{"mention": map[string]any{"title": body.Title}}
+			}
 			if a.questionMode == "blocks" {
 				for _, raw := range a.blocks {
 					block := raw.(map[string]any)
@@ -200,6 +223,12 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			if b, ok := body["blocks"]; ok && !a.ignoreBlocks {
 				if json.Unmarshal(b, &a.blocks) != nil {
 					return nil, fmt.Errorf("invalid blocks")
+				}
+				if a.blockMode == "title" {
+					a.questions["q1"] = "From block"
+				}
+				if a.blockMode == "delete" {
+					delete(a.questions, "q1")
 				}
 			}
 			if b, ok := body["status"]; ok {
@@ -246,6 +275,7 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			if a.badUpdate {
 				value = map[string]any{}
 			}
+			a.patchSeen = true
 		case req.Method == "DELETE" && req.URL.Path == "/forms/form1":
 			if !a.exists {
 				status = 404
@@ -263,6 +293,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 		default:
 			return nil, fmt.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
 		}
+	}
+	if req.Method == "PATCH" && a.patchSeen && a.fault == "lost-response" {
+		return nil, fmt.Errorf("injected lost response")
 	}
 	b, _ := json.Marshal(value)
 	if status == 204 {
@@ -503,13 +536,38 @@ func formResourceTestSameJSON(a, b string) bool {
 	return json.Unmarshal([]byte(a), &left) == nil && json.Unmarshal([]byte(b), &right) == nil && reflect.DeepEqual(left, right)
 }
 
+func formResourceTestQuestionState(t *testing.T, p *formResourceTestProtocol) map[string]string {
+	t.Helper()
+	value, err := p.state.Unmarshal(p.typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]tftypes.Value
+	if err := value.As(&fields); err != nil {
+		t.Fatal(err)
+	}
+	var entries map[string]tftypes.Value
+	if err := fields["question_titles"].As(&entries); err != nil {
+		t.Fatal(err)
+	}
+	result := map[string]string{}
+	for id, value := range entries {
+		var title string
+		if err := value.As(&title); err != nil {
+			t.Fatal(err)
+		}
+		result[id] = title
+	}
+	return result
+}
+
 func formResourceTestSequences(t *testing.T) {
 	initial := "[" + formResourceTestTitle + "," + formResourceTestText + "]"
 	reordered := "[" + formResourceTestText + "," + formResourceTestTitle + "]"
 	for length := 1; length <= 4; length++ {
 		count := 1
 		for i := 0; i < length; i++ {
-			count *= 5
+			count *= 7
 		}
 		for sequence := 0; sequence < count; sequence++ {
 			t.Run(fmt.Sprintf("sequence_%d_%d", length, sequence), func(t *testing.T) {
@@ -517,15 +575,20 @@ func formResourceTestSequences(t *testing.T) {
 				p := formResourceTestNew(t, api)
 				managed, exists := false, false
 				status, blocks := "DRAFT", initial
+				setting, title := false, "Old"
+				manageSetting, manageTitle := false, false
 				steps := sequence
 				for step := 0; step < length; step++ {
-					action := steps % 5
-					steps /= 5
+					action := steps % 7
+					steps /= 7
 					switch action {
 					case 0:
 						if !managed && !exists {
 							p.apply(initial, "DRAFT")
 							managed, exists, status, blocks = true, true, "DRAFT", initial
+							setting, title, manageSetting, manageTitle = false, "Old", false, false
+							api.settings = map[string]any{"password": nil, "isClosed": false}
+							api.questions = map[string]string{"q1": "Old"}
 						}
 					case 1:
 						if managed {
@@ -545,7 +608,17 @@ func formResourceTestSequences(t *testing.T) {
 							} else {
 								blocks = initial
 							}
-							p.apply(blocks, status)
+							change := formResourceTestChange{blocks: &blocks, status: status}
+							if manageSetting {
+								value := fmt.Sprintf(`{"isClosed":%t}`, setting)
+								change.settings = &value
+							}
+							if manageTitle {
+								change.questions = map[string]string{"q1": title}
+							}
+							if result := formResourceTestApplyChange(t, p, change); formResourceTestHasErrors(result.Diagnostics) {
+								t.Fatal("status and blocks update failed")
+							}
 						}
 					case 3:
 						if managed {
@@ -565,12 +638,52 @@ func formResourceTestSequences(t *testing.T) {
 							t.Fatalf("import read: %v", d)
 						}
 						managed = exists
+						manageSetting, manageTitle = false, false
+					case 5:
+						if managed {
+							setting = !setting
+							value := fmt.Sprintf(`{"isClosed":%t}`, setting)
+							change := formResourceTestChange{settings: &value}
+							if manageTitle {
+								change.questions = map[string]string{"q1": title}
+							}
+							if result := formResourceTestApplyChange(t, p, change); formResourceTestHasErrors(result.Diagnostics) {
+								t.Fatal("setting update failed")
+							}
+							manageSetting = true
+						}
+					case 6:
+						if managed {
+							if title == "Old" {
+								title = "New"
+							} else {
+								title = "Old"
+							}
+							change := formResourceTestChange{questions: map[string]string{"q1": title}, omitBlocks: true}
+							if manageSetting {
+								value := fmt.Sprintf(`{"isClosed":%t}`, setting)
+								change.settings = &value
+							}
+							if result := formResourceTestApplyChange(t, p, change); formResourceTestHasErrors(result.Diagnostics) {
+								t.Fatal("question update failed")
+							}
+							manageTitle = true
+						}
 					}
 					if p.managed() != managed || api.exists != exists {
 						t.Fatalf("step %d action %d: state or remote differs", step, action)
 					}
 					if managed && (p.field("id") != "form1" || p.field("status") != status || !formResourceTestSameJSON(p.field("blocks_json"), blocks)) {
 						t.Fatalf("step %d action %d: state content differs", step, action)
+					}
+					if managed && (api.settings["isClosed"] != setting || api.questions["q1"] != title) {
+						t.Fatalf("step %d: remote setting or title differs", step)
+					}
+					if managed && manageSetting && !formResourceTestSameJSON(p.field("settings_json"), fmt.Sprintf(`{"isClosed":%t}`, setting)) {
+						t.Fatal("setting state differs")
+					}
+					if managed && manageTitle && !reflect.DeepEqual(formResourceTestQuestionState(t, p), map[string]string{"q1": title}) {
+						t.Fatal("question state differs")
 					}
 				}
 			})

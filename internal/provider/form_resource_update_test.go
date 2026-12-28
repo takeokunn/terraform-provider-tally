@@ -272,6 +272,21 @@ func formResourceTestQuestionUpdates(t *testing.T) {
 	if !reflect.DeepEqual(patches, []string{"PATCH /forms/form1/questions/q2", "PATCH /forms/form1/questions/q3"}) {
 		t.Fatalf("unexpected question patches: %v", patches)
 	}
+	plan, _ := formResourceTestPlanChange(t, p, formResourceTestChange{questions: target, omitBlocks: true, omitWorkspace: true})
+	if formResourceTestHasErrors(plan.Diagnostics) {
+		t.Fatal("follow-up plan failed")
+	}
+	old, err := p.state.Unmarshal(p.typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := plan.PlannedState.Unmarshal(p.typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !old.Equal(next) {
+		t.Fatal("question updates did not converge")
+	}
 }
 
 func formResourceTestQuestionReadFailures(t *testing.T) {
@@ -334,6 +349,28 @@ func formResourceTestConcurrentEdits(t *testing.T) {
 	if formResourceTestHasErrors(unknown.Diagnostics) {
 		t.Fatal("unknown question title was rejected during planning")
 	}
+	_, resolvedConfig := formResourceTestPlanChange(t, p, formResourceTestChange{questions: target, blocks: &reordered})
+	value, err := unknown.PlannedState.Unmarshal(p.typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]tftypes.Value
+	if err := value.As(&fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["question_titles"] = tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{"q1": tftypes.NewValue(tftypes.String, "New")})
+	resolvedPlan, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, fields))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(api.calls)
+	result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: &resolvedPlan, Config: resolvedConfig, PlannedPrivate: unknown.PlannedPrivate})
+	if err != nil || !formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("resolved simultaneous changes were accepted")
+	}
+	if len(api.calls) != before {
+		t.Fatal("resolved simultaneous changes reached the API")
+	}
 }
 
 func formResourceTestObservedSideEffects(t *testing.T) {
@@ -365,6 +402,140 @@ func formResourceTestObservedSideEffects(t *testing.T) {
 	})
 }
 
+func formResourceTestImportManagement(t *testing.T) {
+	for _, omitted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("omitted_%t", omitted), func(t *testing.T) {
+			api := &formResourceTestAPI{}
+			p := formResourceTestNew(t, api)
+			p.apply("["+formResourceTestTitle+"]", "DRAFT")
+			api.settings = map[string]any{"password": nil, "isClosed": false, "language": "fr"}
+			api.questions = map[string]string{"q1": "Old"}
+			p.state = p.null()
+			if d := p.importID("form1"); formResourceTestHasErrors(d) {
+				t.Fatal("import failed")
+			}
+			if d := p.read(); formResourceTestHasErrors(d) {
+				t.Fatal("import read failed")
+			}
+			value := `{"isClosed":false}`
+			change := formResourceTestChange{settings: &value, questions: map[string]string{"q1": "Old"}, omitBlocks: omitted, omitWorkspace: omitted}
+			before := len(api.calls)
+			result := formResourceTestApplyChange(t, p, change)
+			if formResourceTestHasErrors(result.Diagnostics) {
+				t.Fatal("management start failed")
+			}
+			for _, call := range api.calls[before:] {
+				if strings.HasPrefix(call, "PATCH ") {
+					t.Fatal("matching import wrote to API")
+				}
+			}
+			plan, _ := formResourceTestPlanChange(t, p, change)
+			if formResourceTestHasErrors(plan.Diagnostics) {
+				t.Fatal("follow-up plan failed")
+			}
+			old, err := p.state.Unmarshal(p.typ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := plan.PlannedState.Unmarshal(p.typ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !old.Equal(next) {
+				t.Fatal("matching import has a second plan change")
+			}
+			before = len(api.calls)
+			removed := formResourceTestApplyChange(t, p, formResourceTestChange{omitBlocks: omitted, omitWorkspace: omitted})
+			if formResourceTestHasErrors(removed.Diagnostics) || api.settings["isClosed"] != false || api.questions["q1"] != "Old" {
+				t.Fatal("ending management altered remote values")
+			}
+			for _, call := range api.calls[before:] {
+				if strings.HasPrefix(call, "PATCH ") {
+					t.Fatal("ending management sent a write")
+				}
+			}
+		})
+	}
+}
+
+func formResourceTestStopManagingSetting(t *testing.T) {
+	api := &formResourceTestAPI{}
+	p := formResourceTestNew(t, api)
+	p.apply("["+formResourceTestTitle+"]", "DRAFT")
+	api.settings = map[string]any{"password": nil, "isClosed": false, "language": "fr"}
+	both := `{"isClosed":false,"language":"fr"}`
+	if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &both}); formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("management start failed")
+	}
+	one := `{"isClosed":false}`
+	plan, _ := formResourceTestPlanChange(t, p, formResourceTestChange{settings: &one})
+	if formResourceTestHasErrors(plan.Diagnostics) || len(plan.Diagnostics) == 0 || !strings.Contains(fmt.Sprint(plan.Diagnostics), "language") {
+		t.Fatal("ending key management did not warn")
+	}
+	before := len(api.calls)
+	result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &one})
+	if formResourceTestHasErrors(result.Diagnostics) || api.settings["language"] != "fr" {
+		t.Fatal("ending key management changed its value")
+	}
+	for _, call := range api.calls[before:] {
+		if strings.HasPrefix(call, "PATCH ") {
+			t.Fatal("ending key management sent a patch")
+		}
+	}
+}
+
+func formResourceTestQuestionPublishOrder(t *testing.T) {
+	api := &formResourceTestAPI{}
+	p := formResourceTestNew(t, api)
+	p.apply("["+formResourceTestTitle+"]", "DRAFT")
+	api.questions = map[string]string{"q1": "Old", "outside": "Untouched"}
+	before := len(api.calls)
+	result := formResourceTestApplyChange(t, p, formResourceTestChange{questions: map[string]string{"q1": "New"}, status: "PUBLISHED", omitBlocks: true})
+	if formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("question and publish update failed")
+	}
+	var patches []string
+	for _, call := range api.calls[before:] {
+		if strings.HasPrefix(call, "PATCH ") {
+			patches = append(patches, call)
+		}
+	}
+	if !reflect.DeepEqual(patches, []string{"PATCH /forms/form1/questions/q1", "PATCH /forms/form1"}) {
+		t.Fatalf("unexpected write order: %v", patches)
+	}
+	if api.questions["outside"] != "Untouched" {
+		t.Fatal("unmanaged question changed")
+	}
+}
+
+func formResourceTestSettingsAfterQuestionSideEffect(t *testing.T) {
+	api := &formResourceTestAPI{questionMode: "mention", settingsMode: "replace"}
+	p := formResourceTestNew(t, api)
+	p.apply("["+formResourceTestTitle+"]", "DRAFT")
+	api.settings = map[string]any{"password": nil, "closeMessageTitle": "old", "styles": map[string]any{"mention": map[string]any{"title": "Old"}}}
+	api.questions = map[string]string{"q1": "Old"}
+	target := `{"closeMessageTitle":null}`
+	before := len(api.calls)
+	result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, questions: map[string]string{"q1": "New"}, omitBlocks: true})
+	if formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("question and settings update failed")
+	}
+	wantStyles := map[string]any{"mention": map[string]any{"title": "New"}}
+	if !reflect.DeepEqual(api.settings["styles"], wantStyles) {
+		t.Fatal("settings patch overwrote the observed question side effect")
+	}
+	var relevant []string
+	for _, call := range api.calls[before:] {
+		if strings.HasPrefix(call, "PATCH ") || call == "GET /forms/form1" {
+			relevant = append(relevant, call)
+		}
+	}
+	wantCalls := []string{"GET /forms/form1", "PATCH /forms/form1/questions/q1", "GET /forms/form1", "PATCH /forms/form1", "GET /forms/form1"}
+	if !reflect.DeepEqual(relevant, wantCalls) {
+		t.Fatalf("unexpected observation and write order: %v", relevant)
+	}
+}
+
 func formResourceTestUpdateSuite(t *testing.T) {
 	t.Run("official_title", formResourceTestOfficialTitle)
 	t.Run("settings_updates", formResourceTestSettingsUpdates)
@@ -373,4 +544,9 @@ func formResourceTestUpdateSuite(t *testing.T) {
 	t.Run("question_read_failures", formResourceTestQuestionReadFailures)
 	t.Run("concurrent_edits", formResourceTestConcurrentEdits)
 	t.Run("observed_side_effects", formResourceTestObservedSideEffects)
+	t.Run("import_management", formResourceTestImportManagement)
+	t.Run("stop_managing_setting", formResourceTestStopManagingSetting)
+	t.Run("question_publish_order", formResourceTestQuestionPublishOrder)
+	t.Run("settings_after_question", formResourceTestSettingsAfterQuestionSideEffect)
+	t.Run("matrix", formResourceTestUpdateMatrix)
 }
