@@ -171,11 +171,13 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 				return
 			}
 			if !value.IsNull() {
+				if len(value.Elements()) == 0 {
+					resp.Diagnostics.AddError("Invalid input", fmt.Sprintf("%s must not be empty; omit it to read all forms.", name))
+					return
+				}
 				var values []string
 				resp.Diagnostics.Append(value.ElementsAs(ctx, &values, false)...)
-				if len(values) > 0 {
-					request.Query[parameter] = values
-				}
+				request.Query[parameter] = values
 			}
 		default:
 			var value types.String

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"strings"
 	"testing"
@@ -25,25 +26,25 @@ func TestDataSources(t *testing.T) {
 		inputs                  map[string]any
 		path, query, body, want string
 	}{
-		{"me", provider.NewMeDataSource, nil, "/users/me", "", `{"id":"a","avatarUrl":"marker-avatar"}`, `{"id":"a"}`},
-		{"organization_users", provider.NewOrganizationUsersDataSource, map[string]any{"organization_id": "org"}, "/organizations/org/users", "", `[{"id":"b"},{"id":"a"}]`, `[{"id":"a"},{"id":"b"}]`},
-		{"invites", provider.NewInvitesDataSource, map[string]any{"organization_id": "org"}, "/organizations/org/invites", "", `[{"id":"a","workspaceIds":["marker-secret"]}]`, `[{"id":"a"}]`},
-		{"workspaces", provider.NewWorkspacesDataSource, map[string]any{"page": int64(1)}, "/workspaces", "page=1", `{"items":[{"id":"a"}],"page":1,"limit":1,"total":1,"hasMore":false}`, `[{"id":"a"}]`},
-		{"workspace", provider.NewWorkspaceDataSource, map[string]any{"workspace_id": "ws"}, "/workspaces/ws", "", `{"id":"ws","invites":[{"id":"i","email":"x@example.invalid","workspaceIds":["ws"],"organizationId":"marker-secret","createdAt":"marker-secret"}]}`, `{"id":"ws"}`},
-		{"folders", provider.NewFoldersDataSource, map[string]any{"workspace_id": "ws"}, "/workspaces/ws/folders", "", `[{"id":"a"}]`, `[{"id":"a"}]`},
-		{"forms", provider.NewFormsDataSource, map[string]any{"page": int64(1)}, "/forms", "page=1", `{"items":[{"id":"a","name":"Expected form","workspaceId":"ws","status":"DRAFT"}],"page":1,"limit":1,"total":1,"hasMore":false}`, `[{"id":"a"}]`},
-		{"form", provider.NewFormDataSource, map[string]any{"id": "form"}, "/forms/form", "", `{"id":"form","workspaceId":"ws","name":"Form","status":"DRAFT"}`, ""},
-		{"form_blocks", provider.NewFormBlocksDataSource, map[string]any{"form_id": "form"}, "/forms/form/blocks", "", `{"id":"form","blocks":[{"uuid":"00000000-0000-4000-8000-000000000002","type":"DIVIDER","groupUuid":"00000000-0000-4000-8000-000000000002","groupType":"DIVIDER","payload":{}},{"uuid":"00000000-0000-4000-8000-000000000001","type":"DIVIDER","groupUuid":"00000000-0000-4000-8000-000000000001","groupType":"DIVIDER","payload":{}}]}`, `DIVIDER`},
-		{"form_questions", provider.NewFormQuestionsDataSource, map[string]any{"form_id": "form"}, "/forms/form/questions", "", `{"questions":[{"id":"b","fields":[{"uuid":"u","type":"TEXT","title":"Option"}]},{"id":"a"}]}`, `{"questions":[{"id":"b"},{"id":"a"}]}`},
-		{"submissions", provider.NewSubmissionsDataSource, map[string]any{"form_id": "form", "page": int64(1)}, "/forms/form/submissions", "page=1", `{"submissions":[{"id":"s","formId":"form","isCompleted":true,"submittedAt":"2026-01-01T00:00:00Z","locale":"marker-locale","responses":[{"answer":"secret","formattedAnswer":"secret"}],"pdfUrl":"secret","previewUrl":"secret"}],"questions":[{"id":"q","type":"TEXT","title":"marker-title"}],"page":1,"limit":1,"hasMore":false,"totalNumberOfSubmissionsPerFilter":{"all":1}}`, `[{"id":"s"}]`},
-		{"submission", provider.NewSubmissionDataSource, map[string]any{"form_id": "form", "submission_id": "s"}, "/forms/form/submissions/s", "", `{"submission":{"id":"s","formId":"form","isCompleted":true,"submittedAt":"2026-01-01T00:00:00Z","locale":"marker-locale","responses":[{"answer":"secret","formattedAnswer":"secret"}],"pdfUrl":"secret","previewUrl":"secret"},"questions":[{"id":"q","type":"TEXT","title":"marker-title"}]}`, `{"submission":{"id":"s"}}`},
-		{"analytics_metrics", provider.NewAnalyticsMetricsDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/metrics", "period=7d", `{"visits":2}`, `{"visits":2}`},
-		{"analytics_visits", provider.NewAnalyticsVisitsDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/visits", "period=7d", `{"interval":1}`, `{"interval":1}`},
-		{"analytics_submissions", provider.NewAnalyticsSubmissionsDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/submissions", "period=7d", `{"interval":1}`, `{"interval":1}`},
-		{"analytics_dimensions", provider.NewAnalyticsDimensionsDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/dimensions", "period=7d", `{"browser":{}}`, `{"browser":{}}`},
-		{"analytics_drop_off", provider.NewAnalyticsDropOffDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/drop-off", "period=7d", `null`, `null`},
-		{"webhooks", provider.NewWebhooksDataSource, map[string]any{"page": int64(1)}, "/webhooks", "page=1", `{"webhooks":[{"id":"w","signingSecret":"marker-secret","httpHeaders":[{"name":"h","value":"secret"}]}],"page":1,"limit":1,"hasMore":false,"totalCount":1}`, `[{"id":"w"}]`},
-		{"webhook_events", provider.NewWebhookEventsDataSource, map[string]any{"webhook_id": "w", "page": int64(1)}, "/webhooks/w/events", "page=1", `{"events":[{"id":"e","webhookId":"w","payload":{"answer":"secret"},"response":"secret"}],"page":1,"limit":1,"hasMore":false,"totalNumberOfEvents":1}`, `[{"id":"e"}]`},
+		{"me", provider.NewMeDataSource, nil, "/users/me", "", `{"id":"a","firstName":"First","lastName":"Last","fullName":"First Last","email":"user@example.invalid","organizationId":"org","avatarUrl":"marker-avatar"}`, `{"timezone":null,"user":{"id":"a","first_name":"First","last_name":"Last","full_name":"First Last","email":"user@example.invalid","organization_id":"org"}}`},
+		{"organization_users", provider.NewOrganizationUsersDataSource, map[string]any{"organization_id": "org"}, "/organizations/org/users", "", `[{"id":"b","firstName":"First","lastName":"Last","fullName":"First Last","email":"user@example.invalid","organizationId":"org"},{"id":"a"}]`, `{"organization_id":"org","users":[{"id":"a","first_name":null,"last_name":null,"full_name":null,"email":null,"organization_id":null},{"id":"b","first_name":"First","last_name":"Last","full_name":"First Last","email":"user@example.invalid","organization_id":"org"}]}`},
+		{"invites", provider.NewInvitesDataSource, map[string]any{"organization_id": "org"}, "/organizations/org/invites", "", `[{"id":"a","organizationId":"org","email":"invite@example.invalid","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","workspaceIds":["marker-secret"]}]`, `{"organization_id":"org","invites":[{"id":"a","organization_id":"org","email":"invite@example.invalid","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z"}]}`},
+		{"workspaces", provider.NewWorkspacesDataSource, map[string]any{"page": int64(2)}, "/workspaces", "page=2", `{"items":[{"id":"a","name":"Workspace","createdByUserId":"creator","createdAt":"2026-01-04T00:00:00Z","updatedAt":"2026-01-05T00:00:00Z","index":7,"members":[{"id":"u","firstName":"First","lastName":"Last","fullName":"First Last","email":"user@example.invalid","organizationId":"org"}],"invites":[{"id":"i","email":"invite@example.invalid","workspaceIds":["ws"],"organizationId":"marker-secret","createdAt":"marker-secret"}],"folders":[{"id":"d","name":"Folder","workspaceId":"ws","parentId":"parent","createdByUserId":"creator","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z"}]}],"page":2,"limit":3,"hasMore":true,"total":5}`, `{"page":2,"result_page":2,"page_size":3,"total_count":5,"has_more":true,"workspaces":[{"id":"a","name":"Workspace","created_by_user_id":"creator","created_at":"2026-01-04T00:00:00Z","updated_at":"2026-01-05T00:00:00Z","index":7,"members":[{"id":"u","first_name":"First","last_name":"Last","full_name":"First Last","email":"user@example.invalid","organization_id":"org"}],"invites":[{"id":"i","email":"invite@example.invalid","workspace_ids":["ws"]}],"folders":[{"id":"d","name":"Folder","workspace_id":"ws","parent_id":"parent","created_by_user_id":"creator","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z"}]}]}`},
+		{"workspace", provider.NewWorkspaceDataSource, map[string]any{"workspace_id": "ws"}, "/workspaces/ws", "", `{"id":"ws","name":"Workspace","createdByUserId":"creator","createdAt":"2026-01-04T00:00:00Z","updatedAt":"2026-01-05T00:00:00Z","index":7,"members":[{"id":"u","firstName":"First","lastName":"Last","fullName":"First Last","email":"user@example.invalid","organizationId":"org"}],"invites":[{"id":"i","email":"invite@example.invalid","workspaceIds":["ws"],"organizationId":"marker-secret","createdAt":"marker-secret"}],"folders":[{"id":"d","name":"Folder","workspaceId":"ws","parentId":"parent","createdByUserId":"creator","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z"}]}`, `{"workspace_id":"ws","workspace":{"id":"ws","name":"Workspace","created_by_user_id":"creator","created_at":"2026-01-04T00:00:00Z","updated_at":"2026-01-05T00:00:00Z","index":7,"members":[{"id":"u","first_name":"First","last_name":"Last","full_name":"First Last","email":"user@example.invalid","organization_id":"org"}],"invites":[{"id":"i","email":"invite@example.invalid","workspace_ids":["ws"]}],"folders":[{"id":"d","name":"Folder","workspace_id":"ws","parent_id":"parent","created_by_user_id":"creator","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z"}]}}`},
+		{"folders", provider.NewFoldersDataSource, map[string]any{"workspace_id": "ws"}, "/workspaces/ws/folders", "", `[{"id":"d","name":"Folder","workspaceId":"ws","parentId":"parent","createdByUserId":"creator","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z"}]`, `{"workspace_id":"ws","folders":[{"id":"d","name":"Folder","workspace_id":"ws","parent_id":"parent","created_by_user_id":"creator","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z"}]}`},
+		{"forms", provider.NewFormsDataSource, map[string]any{"page": int64(2), "workspace_ids": []tftypes.Value{tftypes.NewValue(tftypes.String, "ws")}}, "/forms", "page=2&workspaceIds=ws", `{"items":[{"id":"a","name":"Expected form","workspaceId":"ws","status":"DRAFT","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","numberOfSubmissions":4,"isClosed":true,"payments":[{"amount":12.5,"currency":"JPY"}]}],"page":2,"limit":3,"hasMore":true,"total":5}`, `{"limit":null,"workspace_ids":["ws"],"page":2,"result_page":2,"page_size":3,"total_count":5,"has_more":true,"forms":[{"id":"a","name":"Expected form","workspace_id":"ws","status":"DRAFT","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z","number_of_submissions":4,"is_closed":true,"payments":[{"amount":12.5,"currency":"JPY"}]}]}`},
+		{"form", provider.NewFormDataSource, map[string]any{"id": "form"}, "/forms/form", "", `{"id":"form","workspaceId":"ws","name":"Form","status":"DRAFT"}`, `{"id":"form","workspace_id":"ws","name":"Form","status":"DRAFT"}`},
+		{"form_blocks", provider.NewFormBlocksDataSource, map[string]any{"form_id": "form"}, "/forms/form/blocks", "", `{"id":"form","name":"Block form","blocks":[{"groupType":"DIVIDER","groupUuid":"00000000-0000-4000-8000-000000000002","payload":{},"type":"DIVIDER","uuid":"00000000-0000-4000-8000-000000000002"},{"groupType":"DIVIDER","groupUuid":"00000000-0000-4000-8000-000000000001","payload":{},"type":"DIVIDER","uuid":"00000000-0000-4000-8000-000000000001"}]}`, `{"form_id":"form","name":"Block form","blocks":["{\"groupType\":\"DIVIDER\",\"groupUuid\":\"00000000-0000-4000-8000-000000000002\",\"payload\":{},\"type\":\"DIVIDER\",\"uuid\":\"00000000-0000-4000-8000-000000000002\"}","{\"groupType\":\"DIVIDER\",\"groupUuid\":\"00000000-0000-4000-8000-000000000001\",\"payload\":{},\"type\":\"DIVIDER\",\"uuid\":\"00000000-0000-4000-8000-000000000001\"}"]}`},
+		{"form_questions", provider.NewFormQuestionsDataSource, map[string]any{"form_id": "form"}, "/forms/form/questions", "", `{"hasResponses":true,"questions":[{"id":"b","type":"INPUT_TEXT","title":"Question","formId":"form","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","isDeleted":true,"isTitleModifiedByUser":false,"numberOfResponses":6,"fields":[{"uuid":"u","type":"TEXT","blockGroupUuid":"g","title":"Option"}]},{"id":"a"}]}`, `{"form_id":"form","has_responses":true,"questions":[{"id":"b","type":"INPUT_TEXT","title":"Question","form_id":"form","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z","is_deleted":true,"is_title_modified_by_user":false,"number_of_responses":6,"fields":[{"uuid":"u","type":"TEXT","block_group_uuid":"g","title":"Option"}]},{"id":"a","type":null,"title":null,"form_id":null,"created_at":null,"updated_at":null,"is_deleted":null,"is_title_modified_by_user":null,"number_of_responses":null,"fields":null}]}`},
+		{"submissions", provider.NewSubmissionsDataSource, map[string]any{"form_id": "form", "page": int64(1)}, "/forms/form/submissions", "page=1", `{"submissions":[{"id":"s","formId":"form","isCompleted":true,"submittedAt":"2026-01-01T00:00:00Z","locale":"marker-locale","responses":[{"answer":"secret","formattedAnswer":"secret"}],"pdfUrl":"secret","previewUrl":"secret"}],"questions":[{"id":"q","type":"TEXT","title":"marker-title"}],"page":1,"limit":1,"hasMore":false,"totalNumberOfSubmissionsPerFilter":{"all":1}}`, `{"form_id":"form","page":1,"limit":null,"filter":null,"start_date":null,"end_date":null,"after_id":null,"submissions":[{"id":"s","form_id":"form","is_completed":true,"submitted_at":"2026-01-01T00:00:00Z"}]}`},
+		{"submission", provider.NewSubmissionDataSource, map[string]any{"form_id": "form", "submission_id": "s"}, "/forms/form/submissions/s", "", `{"submission":{"id":"s","formId":"form","isCompleted":true,"submittedAt":"2026-01-01T00:00:00Z","locale":"marker-locale","responses":[{"answer":"secret","formattedAnswer":"secret"}],"pdfUrl":"secret","previewUrl":"secret"},"questions":[{"id":"q","type":"TEXT","title":"marker-title"}]}`, `{"form_id":"form","submission_id":"s","submission":{"id":"s","form_id":"form","is_completed":true,"submitted_at":"2026-01-01T00:00:00Z"}}`},
+		{"analytics_metrics", provider.NewAnalyticsMetricsDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/metrics", "period=7d", `{"visits":1,"visitDuration":2,"submissions":3,"uniqueRespondents":4,"totalViews":5,"starts":6,"completions":7,"completionDuration":8,"completionRate":0.5}`, `{"form_id":"form","period":"7d","visits":1,"visit_duration":2,"submissions":3,"unique_respondents":4,"total_views":5,"starts":6,"completions":7,"completion_duration":8,"completion_rate":0.5}`},
+		{"analytics_visits", provider.NewAnalyticsVisitsDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/visits", "period=7d", `{"interval":1,"data":{"2026-01-01":{"totalVisits":2}}}`, `{"form_id":"form","period":"7d","interval":1,"data":{"2026-01-01":{"total_visits":2}}}`},
+		{"analytics_submissions", provider.NewAnalyticsSubmissionsDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/submissions", "period=7d", `{"interval":1,"data":{"2026-01-01":{"completed":2,"partial":3}}}`, `{"form_id":"form","period":"7d","interval":1,"data":{"2026-01-01":{"completed":2,"partial":3}}}`},
+		{"analytics_dimensions", provider.NewAnalyticsDimensionsDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/dimensions", "period=7d", `{"source":{"source-key":1},"browser":{"browser-key":2},"os":{"os-key":3},"device":{"device-key":4},"country":{"country-key":5},"city":{"city-key":6},"language":{"language-key":7}}`, `{"form_id":"form","period":"7d","source":{"source-key":1},"browser":{"browser-key":2},"os":{"os-key":3},"device":{"device-key":4},"country":{"country-key":5},"city":{"city-key":6},"language":{"language-key":7}}`},
+		{"analytics_drop_off", provider.NewAnalyticsDropOffDataSource, map[string]any{"form_id": "form", "period": "7d"}, "/forms/form/analytics/drop-off", "period=7d", `{"stats":{"totalVisitors":1,"formStarts":2,"formCompletes":3,"completionRate":4,"completionTimeInSeconds":5,"visitDurationInSeconds":6},"data":[{"blockGroupUuid":"g","title":"Step","type":"INPUT_TEXT","views":7,"startedViews":8,"answers":9,"drops":10,"answerRate":11,"dropRate":12,"isRequired":true}],"dataAvailableSince":"2026-01-01","shouldShowDataCutoffNotice":true,"hasConditionalLogic":false}`, `{"form_id":"form","period":"7d","stats":{"total_visitors":1,"form_starts":2,"form_completes":3,"completion_rate":4,"completion_time_in_seconds":5,"visit_duration_in_seconds":6},"data":[{"block_group_uuid":"g","title":"Step","type":"INPUT_TEXT","views":7,"started_views":8,"answers":9,"drops":10,"answer_rate":11,"drop_rate":12,"is_required":true}],"data_available_since":"2026-01-01","should_show_data_cutoff_notice":true,"has_conditional_logic":false}`},
+		{"webhooks", provider.NewWebhooksDataSource, map[string]any{"page": int64(2)}, "/webhooks", "page=2", `{"webhooks":[{"id":"w","formId":"form","url":"https://example.invalid/hook","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","lastSyncedAt":"2026-01-04T00:00:00Z","isEnabled":true,"eventTypes":["FORM_RESPONSE"],"signingSecret":"marker-secret","httpHeaders":[{"name":"h","value":"secret"}]}],"page":2,"limit":3,"hasMore":true,"totalCount":5}`, `{"limit":null,"form_id":null,"page":2,"result_page":2,"page_size":3,"total_count":5,"has_more":true,"webhooks":[{"id":"w","form_id":"form","url":"https://example.invalid/hook","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z","last_synced_at":"2026-01-04T00:00:00Z","is_enabled":true,"event_types":["FORM_RESPONSE"]}]}`},
+		{"webhook_events", provider.NewWebhookEventsDataSource, map[string]any{"webhook_id": "w", "page": int64(2)}, "/webhooks/w/events", "page=2", `{"events":[{"id":"e","webhookId":"w","createdAt":"2026-01-02T00:00:00Z","eventType":"FORM_RESPONSE","deliveryStatus":"SUCCEEDED","statusCode":204,"payload":{"answer":"secret"},"response":"secret"}],"page":2,"limit":3,"hasMore":true,"totalNumberOfEvents":5}`, `{"webhook_id":"w","page":2,"result_page":2,"page_size":3,"total_count":5,"has_more":true,"events":[{"id":"e","webhook_id":"w","created_at":"2026-01-02T00:00:00Z","event_type":"FORM_RESPONSE","delivery_status":"SUCCEEDED","status_code":204}]}`},
 	}
 	t.Run("client redaction", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -86,129 +87,20 @@ func TestDataSources(t *testing.T) {
 			if len(read.Diagnostics) != 0 || calls != 1 {
 				t.Fatalf("diagnostics=%v calls=%d", read.Diagnostics, calls)
 			}
-			{
-				schemas, _ := server.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
-				if tc.name == "submission" || tc.name == "submissions" {
-					datasourceTestSubmissionSchema(t, tc.name, schemas.DataSourceSchemas["tally_"+tc.name].ValueType())
-				}
-				state, err := read.State.Unmarshal(schemas.DataSourceSchemas["tally_"+tc.name].ValueType())
+			if tc.name == "submission" || tc.name == "submissions" {
+				schemas, err := server.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				var fields map[string]tftypes.Value
-				if err := state.As(&fields); err != nil {
-					t.Fatal(err)
-				}
-				if _, exists := fields["result_json"]; exists {
-					t.Fatal("untyped output remains")
-				}
-				if bytes.Contains(read.State.MsgPack, []byte("marker-")) || strings.Contains(fmt.Sprint(read.Diagnostics), "marker-") {
-					t.Fatal("marker value leaked into state or diagnostics")
-				}
-				if bytes.Contains(read.State.MsgPack, []byte("secret")) {
-					t.Fatal("unexpected data in state or diagnostics")
-				}
-				output := map[string]string{"me": "user", "organization_users": "users", "invites": "invites", "workspaces": "workspaces", "workspace": "workspace", "folders": "folders", "forms": "forms", "form": "id", "form_blocks": "blocks", "form_questions": "questions", "submissions": "submissions", "submission": "submission", "analytics_metrics": "visits", "analytics_visits": "interval", "analytics_submissions": "interval", "analytics_dimensions": "browser", "analytics_drop_off": "stats", "webhooks": "webhooks", "webhook_events": "events"}[tc.name]
-				if tc.name == "forms" {
-					var forms []tftypes.Value
-					if err := fields["forms"].As(&forms); err != nil || len(forms) != 1 {
-						t.Fatal("forms missing")
-					}
-					var form map[string]tftypes.Value
-					if err := forms[0].As(&form); err != nil {
-						t.Fatal(err)
-					}
-					for key, expected := range map[string]string{"id": "a", "name": "Expected form", "workspace_id": "ws", "status": "DRAFT"} {
-						var got string
-						if err := form[key].As(&got); err != nil || got != expected {
-							t.Fatalf("%s=%q want=%q error=%v", key, got, expected, err)
-						}
-					}
-				}
-				if _, exists := fields[output]; !exists {
-					t.Fatalf("missing typed output %s", output)
-				}
-				want := map[string]string{"me": "a", "organization_users": "a", "invites": "a", "workspaces": "a", "workspace": "ws", "folders": "a", "forms": "a", "form": "form", "form_blocks": "DIVIDER", "form_questions": "b", "submissions": "s", "submission": "s", "analytics_metrics": "2", "analytics_visits": "1", "analytics_submissions": "1", "webhooks": "w", "webhook_events": "e"}[tc.name]
-				if want != "" && !strings.Contains(fields[output].String(), want) {
-					t.Fatalf("unexpected %s: %s", output, fields[output].String())
-				}
-				identity := map[string]string{"me": "a", "organization_users": "a", "invites": "a", "workspaces": "a", "workspace": "ws", "folders": "a", "forms": "a", "form_questions": "b", "submissions": "s", "submission": "s", "webhooks": "w", "webhook_events": "e"}[tc.name]
-				if identity != "" {
-					value := fields[output]
-					switch tc.name {
-					case "organization_users", "invites", "workspaces", "folders", "forms", "form_questions", "submissions", "webhooks", "webhook_events":
-						var list []tftypes.Value
-						if err := value.As(&list); err != nil || len(list) == 0 {
-							t.Fatal("list is empty")
-						}
-						value = list[0]
-					}
-					var object map[string]tftypes.Value
-					if err := value.As(&object); err != nil {
-						t.Fatal(err)
-					}
-					var id string
-					if err := object["id"].As(&id); err != nil || id != identity {
-						t.Fatalf("id=%q want=%q error=%v", id, identity, err)
-					}
-					if tc.name == "submission" || tc.name == "submissions" {
-						var formID, submittedAt string
-						var completed bool
-						if object["form_id"].As(&formID) != nil || formID != "form" || object["is_completed"].As(&completed) != nil || !completed || object["submitted_at"].As(&submittedAt) != nil || submittedAt != "2026-01-01T00:00:00Z" {
-							t.Fatal("submission metadata mismatch")
-						}
-					}
-				}
-				if tc.name == "webhook_events" {
-					var list []tftypes.Value
-					if err := fields["events"].As(&list); err != nil || len(list) != 1 {
-						t.Fatal("events missing")
-					}
-					var event map[string]tftypes.Value
-					if err := list[0].As(&event); err != nil {
-						t.Fatal(err)
-					}
-					var id string
-					if err := event["webhook_id"].As(&id); err != nil || id != "w" {
-						t.Fatal("webhook ID missing")
-					}
-				}
-				if tc.name == "form_questions" && !strings.Contains(fields["questions"].String(), "Option") {
-					t.Fatal("question fields missing")
-				}
-				if tc.name == "workspace" {
-					var workspace map[string]tftypes.Value
-					if err := fields["workspace"].As(&workspace); err != nil {
-						t.Fatal(err)
-					}
-					var invites []tftypes.Value
-					if err := workspace["invites"].As(&invites); err != nil || len(invites) != 1 {
-						t.Fatal("workspace invites missing")
-					}
-					var invite map[string]tftypes.Value
-					if err := invites[0].As(&invite); err != nil {
-						t.Fatal(err)
-					}
-					var ids []tftypes.Value
-					if err := invite["workspace_ids"].As(&ids); err != nil || len(ids) != 1 {
-						t.Fatal("workspace IDs missing")
-					}
-					var id string
-					if err := ids[0].As(&id); err != nil || id != "ws" {
-						t.Fatal("workspace ID changed")
-					}
-				}
-				if tc.name == "form_blocks" {
-					var blocks []tftypes.Value
-					if err := fields["blocks"].As(&blocks); err != nil || len(blocks) != 2 {
-						t.Fatalf("blocks=%v error=%v", blocks, err)
-					}
-					var first, second string
-					if blocks[0].As(&first) != nil || blocks[1].As(&second) != nil || !strings.Contains(first, "000000000002") || !strings.Contains(second, "000000000001") {
-						t.Fatal("block order changed")
-					}
-				}
+				datasourceTestSubmissionSchema(t, tc.name, schemas.DataSourceSchemas["tally_"+tc.name].ValueType())
 			}
+			if bytes.Contains(read.State.MsgPack, []byte("marker-")) || strings.Contains(fmt.Sprint(read.Diagnostics), "marker-") {
+				t.Fatal("marker value leaked into state or diagnostics")
+			}
+			if bytes.Contains(read.State.MsgPack, []byte("secret")) {
+				t.Fatal("unexpected data in state or diagnostics")
+			}
+			datasourceTestState(t, server, "tally_"+tc.name, read, tc.want)
 		})
 	}
 	for _, tc := range []struct {
@@ -287,11 +179,29 @@ func TestDataSources(t *testing.T) {
 			}
 		}
 	})
+	t.Run("empty workspace IDs rejected", func(t *testing.T) {
+		calls := 0
+		server := testharness.Server(formDataSourceTransport(func(*http.Request) (*http.Response, error) { calls++; return nil, fmt.Errorf("unexpected request") }), nil, []func() datasource.DataSource{provider.NewFormsDataSource})
+		read := datasourceTestRead(t, server, "tally_forms", map[string]any{"workspace_ids": []tftypes.Value{}})
+		if calls != 0 || !datasourceTestHasError(read.Diagnostics) || read.Diagnostics[0].Summary != "Invalid input" {
+			t.Fatalf("calls=%d diagnostics=%v", calls, read.Diagnostics)
+		}
+	})
+	t.Run("null drop-off", func(t *testing.T) {
+		server := testharness.Server(formDataSourceTransport(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`null`)), Request: r}, nil
+		}), nil, []func() datasource.DataSource{provider.NewAnalyticsDropOffDataSource})
+		read := datasourceTestRead(t, server, "tally_analytics_drop_off", map[string]any{"form_id": "form", "period": "7d"})
+		if len(read.Diagnostics) != 0 {
+			t.Fatalf("diagnostics=%v", read.Diagnostics)
+		}
+		datasourceTestState(t, server, "tally_analytics_drop_off", read, `{"form_id":"form","period":"7d","stats":null,"data":null,"data_available_since":null,"should_show_data_cutoff_notice":null,"has_conditional_logic":null}`)
+	})
 	t.Run("after ID without page rejected", func(t *testing.T) {
 		calls := 0
 		server := testharness.Server(formDataSourceTransport(func(*http.Request) (*http.Response, error) { calls++; return nil, fmt.Errorf("unexpected request") }), nil, []func() datasource.DataSource{provider.NewSubmissionsDataSource})
 		read := datasourceTestRead(t, server, "tally_submissions", map[string]any{"form_id": "form", "after_id": "previous"})
-		if calls != 0 || len(read.Diagnostics) == 0 {
+		if calls != 0 || !datasourceTestHasError(read.Diagnostics) {
 			t.Fatalf("calls=%d diagnostics=%v", calls, read.Diagnostics)
 		}
 	})
@@ -350,7 +260,7 @@ func TestDataSources(t *testing.T) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"items":[],"page":2,"limit":50,"total":0,"hasMore":false}`)), Request: r}, nil
 		}), nil, []func() datasource.DataSource{provider.NewFormsDataSource})
 		read := datasourceTestRead(t, server, "tally_forms", map[string]any{"page": int64(1)})
-		if len(read.Diagnostics) == 0 {
+		if !datasourceTestHasError(read.Diagnostics) {
 			t.Fatal("wrong page accepted")
 		}
 	})
@@ -359,7 +269,7 @@ func TestDataSources(t *testing.T) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"items":[],"page":1,"limit":50,"total":1,"hasMore":false}`)), Request: r}, nil
 		}), nil, []func() datasource.DataSource{provider.NewFormsDataSource})
 		read := datasourceTestRead(t, server, "tally_forms", map[string]any{"page": int64(1)})
-		if len(read.Diagnostics) == 0 {
+		if !datasourceTestHasError(read.Diagnostics) {
 			t.Fatal("inconsistent total accepted")
 		}
 	})
@@ -368,7 +278,7 @@ func TestDataSources(t *testing.T) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"visits":"marker-secret","unknown":"marker-secret"}`)), Request: r}, nil
 		}), nil, []func() datasource.DataSource{provider.NewAnalyticsMetricsDataSource})
 		read := datasourceTestRead(t, server, "tally_analytics_metrics", map[string]any{"form_id": "form", "period": "7d"})
-		if len(read.Diagnostics) == 0 || strings.Contains(fmt.Sprint(read.Diagnostics), "marker-secret") {
+		if !datasourceTestHasError(read.Diagnostics) || strings.Contains(fmt.Sprint(read.Diagnostics), "marker-secret") {
 			t.Fatal("invalid field leaked or was accepted")
 		}
 	})
@@ -389,13 +299,14 @@ func TestDataSources(t *testing.T) {
 		{"folders", provider.NewFoldersDataSource, map[string]any{"workspace_id": "ws"}, `[{"id":"f"},{"id":"f"}]`},
 		{"submission", provider.NewSubmissionDataSource, map[string]any{"form_id": "form", "submission_id": "s"}, `{"submission":{"id":"s","formId":"other"}}`},
 		{"submission", provider.NewSubmissionDataSource, map[string]any{"form_id": "form", "submission_id": "s"}, `{"submission":{"id":"other","formId":"form"}}`},
+		{"submissions", provider.NewSubmissionsDataSource, map[string]any{"form_id": "form", "page": int64(1)}, `{"submissions":[{"id":"a","formId":"form"},{"id":"b","formId":"other"}],"page":1,"limit":2,"hasMore":false,"totalNumberOfSubmissionsPerFilter":{"all":2}}`},
 	} {
 		t.Run(tc.name+" invalid identity", func(t *testing.T) {
 			server := testharness.Server(formDataSourceTransport(func(r *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
 			}), nil, []func() datasource.DataSource{tc.factory})
 			read := datasourceTestRead(t, server, "tally_"+tc.name, tc.inputs)
-			if len(read.Diagnostics) == 0 {
+			if !datasourceTestHasError(read.Diagnostics) {
 				t.Fatal("invalid identity accepted")
 			}
 		})
@@ -456,6 +367,86 @@ func datasourceTestSubmissionSchema(t *testing.T, name string, typ tftypes.Type)
 	}
 }
 
+func datasourceTestPlain(t *testing.T, value tftypes.Value) any {
+	t.Helper()
+	if !value.IsKnown() {
+		t.Fatal("unknown value in state")
+	}
+	if value.IsNull() {
+		return nil
+	}
+	switch typ := value.Type(); {
+	case typ.Is(tftypes.String):
+		var out string
+		if err := value.As(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	case typ.Is(tftypes.Bool):
+		var out bool
+		if err := value.As(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	case typ.Is(tftypes.Number):
+		out := new(big.Float)
+		if err := value.As(&out); err != nil {
+			t.Fatal(err)
+		}
+		number, _ := out.Float64()
+		return number
+	case typ.Is(tftypes.List{}):
+		var items []tftypes.Value
+		if err := value.As(&items); err != nil {
+			t.Fatal(err)
+		}
+		out := make([]any, len(items))
+		for i, item := range items {
+			out[i] = datasourceTestPlain(t, item)
+		}
+		return out
+	case typ.Is(tftypes.Map{}), typ.Is(tftypes.Object{}):
+		var fields map[string]tftypes.Value
+		if err := value.As(&fields); err != nil {
+			t.Fatal(err)
+		}
+		out := make(map[string]any, len(fields))
+		for name, field := range fields {
+			out[name] = datasourceTestPlain(t, field)
+		}
+		return out
+	}
+	t.Fatalf("unsupported state type: %s", value.Type())
+	return nil
+}
+
+func datasourceTestState(t *testing.T, server tfprotov6.ProviderServer, name string, read *tfprotov6.ReadDataSourceResponse, want string) {
+	t.Helper()
+	schemas, err := server.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := read.State.Unmarshal(schemas.DataSourceSchemas[name].ValueType())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected any
+	if err := json.Unmarshal([]byte(want), &expected); err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, err := json.Marshal(expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, err := json.Marshal(datasourceTestPlain(t, state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("state mismatch\n got: %s\nwant: %s", gotJSON, wantJSON)
+	}
+}
+
 func datasourceTestMark(t *testing.T, body string) string {
 	t.Helper()
 	var value any
@@ -470,13 +461,19 @@ func datasourceTestMark(t *testing.T, body string) string {
 			case "browser", "source", "os", "device", "country", "city", "language":
 				return
 			}
-			v["unknown_marker"] = "marker-secret"
+			// A "data" object is keyed by date, so an added key would become an entry.
+			if parent != "data" {
+				v["unknown_marker"] = "marker-secret"
+			}
 			for key, child := range v {
 				if key != "unknown_marker" {
 					mark(child, key)
 				}
 			}
 		case []any:
+			if parent == "data" {
+				parent = ""
+			}
 			for _, child := range v {
 				mark(child, parent)
 			}
