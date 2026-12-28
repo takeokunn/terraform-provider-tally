@@ -127,13 +127,19 @@ def document_schema(schema):
         for name in expected:
             text = (ROOT / "docs" / folder / f"{name}.md").read_text()
             rows = re.findall(r"^\| `([a-z_]+)` \| (.+?) \|$", text, re.MULTILINE)
-            documented = {attribute: columns.split(" | ")[-1] for attribute, columns in rows}
+            documented = {attribute: columns.split(" | ") for attribute, columns in rows}
             attributes = actual["tally_" + name]["block"]["attributes"]
             require(len(rows) == len(documented), f"{folder}/{name} repeats an attribute")
             require(set(documented) == set(attributes), f"{folder}/{name} attributes differ: {set(documented) ^ set(attributes)}")
             for attribute, spec in attributes.items():
                 mode = "required" if spec.get("required") else "optional, computed" if spec.get("optional") and spec.get("computed") else "optional" if spec.get("optional") else "computed"
-                require(documented[attribute].split(", write-only")[0] == mode, f"{folder}/{name}: {attribute} mode differs")
+                columns = documented[attribute]
+                require(columns[-1].split(", write-only")[0] == mode, f"{folder}/{name}: {attribute} mode differs")
+                if folder == "resources":
+                    schema_type = spec["type"]
+                    type_name = schema_type[0] if isinstance(schema_type, list) else schema_type
+                    type_name = {"number": "int64"}.get(type_name, type_name)
+                    require(len(columns) == 2 and columns[0] == type_name, f"{folder}/{name}: {attribute} type differs")
             require("```hcl" in text, f"{folder}/{name} lacks an example")
             if folder == "resources":
                 require("terraform import" in text, f"{name} lacks import instructions")
