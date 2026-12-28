@@ -10,6 +10,8 @@ import sys
 import tempfile
 import zipfile
 
+sys.dont_write_bytecode = True
+
 from check_provider_mock import MockAPI
 
 
