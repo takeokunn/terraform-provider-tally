@@ -50,6 +50,16 @@ func TestDataSourceBlockFilter(t *testing.T) {
 	}
 }
 
+func TestDataSourceMentionDefaultValue(t *testing.T) {
+	for _, value := range []string{`{"a":{"b":[1,null]},"c":"d"}`, `[1,"two",{"three":true}]`, `[]`, `{}`, `"text"`, `2`, `false`, `null`} {
+		raw := json.RawMessage(`{"uuid":"00000000-0000-4000-8000-000000000001","type":"FORM_TITLE","groupUuid":"00000000-0000-4000-8000-000000000001","groupType":"FORM_TITLE","payload":{"title":"Example","mentions":[{"uuid":"00000000-0000-4000-8000-000000000002","unknown":"marker-secret","field":{"uuid":"00000000-0000-4000-8000-000000000003","type":"INPUT_FIELD","questionType":"INPUT_TEXT","blockGroupUuid":"00000000-0000-4000-8000-000000000003","title":"Field"},"defaultValue":` + value + `}]}}`)
+		filtered, err := FilterBlock(raw)
+		if err != nil || strings.Contains(string(filtered), "marker-secret") || !strings.Contains(string(filtered), `"defaultValue":`+value) {
+			t.Fatalf("value=%s filtered=%s error=%v", value, filtered, err)
+		}
+	}
+}
+
 func TestDataSourceListMetadata(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		calls := 0

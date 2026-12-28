@@ -9,8 +9,9 @@ import (
 
 var datasourceBlockSchema struct {
 	sync.Once
-	schema *openapi3.Schema
-	err    error
+	schema   *openapi3.Schema
+	verbatim *openapi3.Schema
+	err      error
 }
 
 func FilterBlock(raw json.RawMessage) (json.RawMessage, error) {
@@ -26,6 +27,12 @@ func FilterBlock(raw json.RawMessage) (json.RawMessage, error) {
 			return
 		}
 		datasourceBlockSchema.schema = ref.Value
+		mention := doc.Components.Schemas["Mention"]
+		if mention == nil || mention.Value == nil || mention.Value.Properties["defaultValue"] == nil {
+			datasourceBlockSchema.err = &Error{Kind: Malformed}
+			return
+		}
+		datasourceBlockSchema.verbatim = mention.Value.Properties["defaultValue"].Value
 	})
 	if datasourceBlockSchema.err != nil {
 		return nil, &Error{Kind: Malformed}
@@ -48,6 +55,9 @@ func FilterBlock(raw json.RawMessage) (json.RawMessage, error) {
 func datasourceFilterSchema(schema *openapi3.Schema, value any, depth int) (any, error) {
 	if schema == nil || depth > 128 {
 		return nil, &Error{Kind: Malformed}
+	}
+	if schema == datasourceBlockSchema.verbatim {
+		return value, nil
 	}
 	if value == nil {
 		if schema.VisitJSON(nil) == nil {
