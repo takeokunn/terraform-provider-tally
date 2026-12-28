@@ -44,10 +44,11 @@ def no_secrets(data, where):
 
 
 def run(args, cwd, env, allowed=(0,)):
-    result = subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1200)
+    result = subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1200)
     no_secrets(result.stdout, "command output")
+    no_secrets(result.stderr, "command error output")
     if result.returncode not in allowed:
-        output = result.stdout.decode(errors="replace")
+        output = (result.stdout + result.stderr).decode(errors="replace")
         raise RuntimeError(f"{args[0]} exited {result.returncode}:\n{output}")
     return result
 
