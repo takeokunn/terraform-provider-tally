@@ -23,6 +23,7 @@ class MockAPI:
         self.question = "Question"
         self.invite_sequence = 0
         self.deny_form_reads = 0
+        self.fault = None
 
     def page(self, key, items, total_key="total"):
         return {key: items, "page": 1, "limit": 50, "hasMore": False, total_key: len(items)}
@@ -148,7 +149,7 @@ class MockAPI:
                 items = [self.webhook] if self.webhook else []
                 return 200, self.page("webhooks", items, "totalCount")
             if method == "POST":
-                self.webhook = {"id": "hook1", "formId": body["formId"], "url": body["url"], "eventTypes": body["eventTypes"], "isEnabled": True, "httpHeaders": self.receive_webhook(body)}
+                self.webhook = {"id": "hook1", "formId": body["formId"], "url": body["url"], "eventTypes": body["eventTypes"], "isEnabled": True, "externalSubscriber": body.get("externalSubscriber"), "httpHeaders": self.receive_webhook(body)}
                 return 201, {"id": "hook1"}
         if len(parts) == 2 and parts == ["webhooks", "hook1"] and self.webhook:
             if method == "PATCH":
@@ -181,6 +182,11 @@ class MockAPI:
                 try:
                     body = json.loads(self.rfile.read(length)) if length else {}
                     status, result = api.handle(self.command, parsed.path, parse_qs(parsed.query), body)
+                    if api.fault:
+                        answer = api.fault(self.command, parsed.path, status, json.loads(json.dumps(result)))
+                        if answer is None:
+                            return
+                        status, result = answer
                     data = b"" if result is None else json.dumps(result).encode()
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")

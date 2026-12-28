@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -278,7 +279,7 @@ def tf_run(tf, directory, env, *args, allowed=(0,)):
     plan = directory / "saved.tfplan"
     plan_option = [f"-out={plan}"] if args[0] == "plan" else []
     result = run([tf, args[0], *color_option, *plan_option, *args[1:]], directory, env, allowed)
-    if args[0] == "plan":
+    if args[0] == "plan" and (result.returncode != 1 or plan.exists()):
         scan_plan(plan)
         plan.unlink()
     for state in directory.glob("terraform.tfstate*"):
@@ -369,28 +370,298 @@ def unverified_form(tf, work, api, url, binary):
     def writes(method):
         return sum(request[0] == method and request[1].startswith("/forms") for request in api.requests[start:])
 
-    def refused(*args):
+    def refused(*args, operation="read"):
+        sent = len(api.requests)
         result = tf_run(tf, directory, env, *args, "-input=false", "-auto-approve", allowed=(1,))
         output = b" ".join(result.stderr.split())
-        require(b"Unverified form is not deleted" in output, f"{args[0]} did not refuse to delete the unverified form")
-        require(writes("DELETE") == 0, "an unverified form was deleted")
+        require(f"Unverified form is not {operation}".encode() in output, f"{' '.join(args)} did not refuse the unverified form")
+        require(len(api.requests) == sent, f"{' '.join(args)} sent a request for the unverified form")
 
     api.deny_form_reads = 1
     result = tf_run(tf, directory, {**env, "TF_LOG": "TRACE"}, "apply", "-input=false", "-auto-approve", allowed=(1,))
     require(b"terraform state rm" in b" ".join(result.stderr.split()), "the failed create lacks recovery steps")
-    plan = tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(2,))
-    require(b"must be replaced" in plan.stdout, "the unverified form was not planned for replacement")
     refused("apply")
-    tf_run(tf, directory, env, "apply", "-refresh-only", "-input=false", "-auto-approve")
-    refused("apply")
+    refused("apply", "-refresh-only")
+    refused("apply", "-refresh=false", operation="deleted")
     tf_run(tf, directory, env, "untaint", "tally_form.example")
     refused("destroy")
+    refused("destroy", "-refresh=false", operation="deleted")
     require(writes("POST") == 1, "the unverified form was created again")
     tf_run(tf, directory, env, "state", "rm", "tally_form.example")
     tf_run(tf, directory, env, "import", "-input=false", "tally_form.example", "form1")
     converge(tf, directory, {**env, "TF_LOG": "TRACE"}, "the password was not planned after import")
     tf_run(tf, directory, env, "destroy", "-input=false", "-auto-approve")
     require(api.form is None and writes("DELETE") == 1, "the recovered form was not deleted")
+
+
+def webhook_failure_config(suffix):
+    return 'resource "tally_webhook" "example" {\n  form_id = "form1"\n  url = "https://example.invalid/' + suffix + '"\n  event_types = ["FORM_RESPONSE"]\n  enabled = true\n  external_subscriber = "subscriber1"\n}\n'
+
+
+def form_failure_config(status):
+    return form_config(status).replace('  status = ', '  settings_json = jsonencode({ isClosed = false })\n  status = ')
+
+
+# Each resource: configuration, its values before and after an update, and the response
+# objects that verification reads, as (path, selector, fields).
+FAILURE_RESOURCES = {
+    "workspace": (
+        lambda name: f'resource "tally_workspace" "example" {{\n  name = "{name}"\n}}\n', ("Before", "After"),
+        [("/workspaces/ws1", lambda body: [body], ("id", "name"))],
+    ),
+    "folder": (
+        lambda name: f'resource "tally_folder" "example" {{\n  workspace_id = "work1"\n  name = "{name}"\n}}\n', ("Before", "After"),
+        [("/workspaces/work1/folders", lambda body: body, ("id", "workspaceId", "name", "parentId"))],
+    ),
+    "form": (
+        form_failure_config, ("DRAFT", "PUBLISHED"),
+        [
+            ("/forms/form1", lambda body: [body], ("id", "workspaceId", "name", "status", "blocks", "settings")),
+            ("/forms/form1", lambda body: [body["settings"]], ("isClosed",)),
+        ],
+    ),
+    "webhook": (
+        webhook_failure_config, ("before", "after"),
+        [("/webhooks", lambda body: body["webhooks"], ("id", "formId", "url", "eventTypes", "isEnabled", "externalSubscriber"))],
+    ),
+    "invite": (
+        lambda name: f'resource "tally_invite" "example" {{\n  organization_id = "org1"\n  email = "{name}@example.invalid"\n  workspace_ids = ["work1"]\n}}\n', ("one", "two"),
+        [
+            ("/organizations/org1/invites", lambda body: body, ("id", "organizationId", "email")),
+            ("/workspaces", lambda body: body["items"], ("invites",)),
+            ("/workspaces", lambda body: [invite for item in body["items"] for invite in item["invites"]], ("id", "email", "workspaceIds")),
+        ],
+    ),
+}
+
+
+def omit(path, select, field, mode, method="GET"):
+    def answer(actual_method, actual_path, status, body):
+        if (actual_method, actual_path) == (method, path) and status < 300:
+            for item in select(body):
+                if mode == "null":
+                    item[field] = None
+                elif field in item:
+                    del item[field]
+        return status, body
+    return answer
+
+
+def deny(*paths):
+    return lambda method, path, status, body: (403, {}) if method == "GET" and (not paths or path in paths) else (status, body)
+
+
+def hide_invite(method, path, status, body):
+    if method == "GET" and path == "/organizations/org1/invites":
+        return status, []
+    if method == "GET" and path == "/workspaces":
+        for item in body["items"]:
+            item["invites"] = []
+    return status, body
+
+
+def after(write, answer):
+    written = False
+
+    def fault(method, path, status, body):
+        nonlocal written
+        written = written or method == write
+        return answer(method, path, status, body) if written else (status, body)
+    return fault
+
+
+def resource_failures(tf, work, name, mode, binary):
+    failed = []
+    config, (before, changed), reads = FAILURE_RESOURCES[name]
+    api = MockAPI(KEY, SECRET)
+    current = before
+    url = api.start()
+    try:
+        directory, env = terraform(tf, work, f"failure-{name}-{mode}", config(before), url, binary)
+
+        def reset(value=before):
+            for state in directory.glob("terraform.tfstate*"):
+                state.unlink()
+            api.workspace = api.folder = api.form = api.webhook = api.invite = api.fault = None
+            if name == "webhook":
+                seed_form(api)
+            write_config(directory, config(value))
+            return len(api.requests)
+
+        def apply():
+            return tf_run(tf, directory, env, "apply", "-input=false", "-auto-approve", allowed=(0, 1))
+
+        def writes(start):
+            return [f"{method} {path}" for method, path in api.requests[start:] if method != "GET"]
+
+        def instance():
+            path = directory / "terraform.tfstate"
+            found = json.loads(path.read_text())["resources"] if path.exists() else []
+            return found[0]["instances"][0] if found else None
+
+        def managed():
+            # The status is None only without a resource; an invitation may be kept without an ID.
+            found = instance()
+            return (found["attributes"]["id"], found.get("status", "ok")) if found else (None, None)
+
+        def marked():
+            found = instance()
+            return found is not None and found["attributes"].get("creation_unverified") is True
+
+        def refused(result):
+            return result.returncode == 1 and b"is not read" in b" ".join(result.stderr.split())
+
+        def planned(result):
+            text = b" ".join(result.stdout.split()).decode()
+            for phrase in ("must be replaced", "is tainted, so must be replaced", "will be created", "will be updated in-place", "No changes"):
+                if phrase in text:
+                    return phrase
+            return "no plan"
+
+        def summary(result):
+            errors = re.findall(r"Error: (.+)", result.stderr.decode())
+            return f"exit {result.returncode} {errors}"
+
+        def report(label, kept, start, *facts):
+            sent = writes(start)
+            print(f"{'ok  ' if kept else 'FAIL'} {name} {label}: {'; '.join(facts)}; writes={sent}", flush=True)
+            if not kept:
+                failed.append(f"{name} {label}")
+
+        def established():
+            # A converged object serves the next case; only a changed one is created again.
+            nonlocal current
+            write_config(directory, config(current))
+            if api.fault or managed() == (None, None) or apply().returncode != 0:
+                current = before
+                reset()
+                require(apply().returncode == 0, f"{name} was not created")
+
+        def reported(result):
+            return result.returncode == 1 or re.search(rb"Warning: Unable to ", result.stdout) is not None
+
+        def creation(label, fault, separate_plan=False, extra="", identified=True):
+            start = reset()
+            write_config(directory, config(before).removesuffix("}\n") + extra + "}\n")
+            api.fault = after("POST", fault)
+            first = apply()
+            api.fault = None
+            state = managed()
+            unverified = marked()
+            facts = [summary(first), f"state={state}", f"unverified={unverified}"]
+            if separate_plan:
+                facts.append(f"plan: {planned(tf_run(tf, directory, env, 'plan', '-input=false', '-detailed-exitcode', allowed=(0, 1, 2)))}")
+            sent = len(api.requests)
+            second = apply()
+            kept = [line.split()[0] for line in writes(start)] == ["POST"] and reported(first) and state[1] is not None and (state[0] is not None) == identified and managed()[0] == state[0]
+            if first.returncode == 1:
+                kept = kept and unverified and refused(second) and len(api.requests) == sent
+            report("create, " + label, kept, start, *facts, f"next apply: {planned(second)} {summary(second)}", f"state={managed()}")
+
+        def update(label, fault):
+            nonlocal current
+            established()
+            start = len(api.requests)
+            current = changed if current == before else before
+            write_config(directory, config(current))
+            api.fault = after("POST" if name == "invite" else "PATCH", fault)
+            first = apply()
+            api.fault = None
+            state = managed()
+            second = apply()
+            sent = [line.split()[0] for line in writes(start)]
+            kept = sent == ["DELETE", "POST"] if name == "invite" else set(sent) == {"PATCH"}
+            present = managed()[1] is not None and (managed()[0] is not None or marked())
+            report("update, " + label, kept and reported(first) and present, start, summary(first), f"state={state}", f"next apply {planned(second)} {summary(second)}", f"state={managed()}")
+
+        def refresh(label, fault):
+            established()
+            known = managed()[0]
+            start = len(api.requests)
+            api.fault = fault
+            first = apply()
+            api.fault = None
+            report("refresh, " + label, not writes(start) and managed()[0] == known, start, f"{planned(first)} {summary(first)}", f"state={managed()}")
+
+        def unknown(label, fault):
+            start = reset()
+            api.fault = fault
+            first = apply()
+            api.fault = None
+            state = managed()
+            once = len(writes(start)) == 1
+            guided = b"import" in first.stderr.lower()
+            second = apply()
+            # The provider cannot recognize an object whose ID it never saw, so a second
+            # apply is reported only. Invitations are found again by their recipient.
+            kept = first.returncode == 1 and state[0] is None and once and guided and (name != "invite" or len(writes(start)) == 1)
+            report("create, " + label, kept, start, summary(first), f"state={state}", f"next apply {summary(second)}", f"state={managed()}")
+
+        def unlisted(label):
+            # The invitation stays absent from both lists through the second apply.
+            start = reset()
+            api.fault = after("POST", hide_invite)
+            first = apply()
+            state = managed()
+            unverified = marked()
+            sent = len(api.requests)
+            second = apply()
+            api.fault = None
+            kept = first.returncode == 1 and state[0] is None and state[1] is not None and unverified and refused(second) and len(api.requests) == sent and writes(start) == ["POST /organizations/org1/invites"] and marked()
+            report("create, " + label, kept, start, summary(first), f"state={state}", f"unverified={unverified}", f"next apply {summary(second)}", f"state={managed()}")
+
+        denied = omit("/workspaces", lambda body: [body], "name", mode, "POST") if name == "workspace" else deny("/workspaces") if name == "invite" else deny()
+        if mode == "null":
+            creation("verification failed", denied, True)
+            creation("verification failed, create_before_destroy", denied, True, "  lifecycle {\n    create_before_destroy = true\n  }\n")
+            update("verification denied", deny())
+            unknown("response lost", lambda method, path, status, body: None if method == "POST" else (status, body))
+            if name == "invite":
+                creation("organization list denied", deny(), identified=False)
+                update("workspace list denied", denied)
+                unlisted("absent from both lists")
+        elif name == "workspace":
+            creation("response name missing", denied)
+        collections = {"workspace": "/workspaces", "folder": "/workspaces/work1/folders", "form": "/forms", "webhook": "/webhooks"}
+        if name in collections:
+            unknown(f"response id {mode}", omit(collections[name], lambda body: [body], "id", mode, "POST"))
+        for path, select, fields in reads:
+            for field in fields:
+                if (field, mode) == ("parentId", "null"):
+                    continue
+                label = f"{path} {field} {mode}"
+                fault = omit(path, select, field, mode)
+                if name != "workspace":
+                    creation(label, fault, identified=path != "/organizations/org1/invites")
+                update(label, fault)
+                # A null subscriber is a valid value, so a refresh reports it as an external change.
+                if (field, mode) != ("externalSubscriber", "null"):
+                    refresh(label, fault)
+        if name == "form":
+            start = reset()
+            write_config(directory, form_config(password=True))
+            api.fault = after("POST", omit("/forms/form1", lambda body: [body["settings"]], "password", mode))
+            first = apply()
+            report(f"create, password {mode}", first.returncode == 1 and managed()[0] is not None and marked(), start, summary(first), f"state={managed()}")
+            start = reset()
+            write_config(directory, form_config())
+            require(apply().returncode == 0, "form was not created")
+            write_config(directory, form_config(password=True))
+            api.fault = after("PATCH", omit("/forms/form1", lambda body: [body["settings"]], "password", mode))
+            first = apply()
+            report(f"update, password {mode}", first.returncode == 1 and managed()[0] is not None, start, summary(first), f"state={managed()}")
+        reset()
+    finally:
+        api.stop()
+    return failed
+
+
+def failure_matrix(tf, work, binary):
+    parts = [(name, mode) for name in FAILURE_RESOURCES for mode in ("null", "missing")]
+    with ThreadPoolExecutor(len(parts)) as pool:
+        results = pool.map(lambda part: resource_failures(tf, work, *part, binary), parts)
+        failed = [case for cases in results for case in cases]
+    require(not failed, "failure handling differs: " + "; ".join(failed))
 
 
 def run_cli(tf, work, binary):
@@ -412,6 +683,7 @@ def run_cli(tf, work, binary):
         api.form = None
         invite = lambda email: f'resource "tally_invite" "example" {{\n  organization_id = "org1"\n  email = "{email}"\n  workspace_ids = ["work1"]\n}}\n'
         lifecycle(tf, work, api, url, binary, "invite", invite("one@example.invalid"), [invite("two@example.invalid")], "org1/invite1")
+        failure_matrix(tf, work, binary)
         unsent = [variable for variable, value in WRITE_ONLY.items() if value not in api.received]
         require(not unsent, f"write-only values never reached the API: {unsent}")
         observed = {normalized(method, path) for method, path in api.requests}
