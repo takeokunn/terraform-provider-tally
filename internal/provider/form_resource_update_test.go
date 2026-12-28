@@ -230,7 +230,7 @@ func formResourceTestPasswordUpdates(t *testing.T) {
 	if formResourceTestHasErrors(updated.Diagnostics) || api.settings["password"] != secret || api.settings["language"] != "fr" {
 		t.Fatal("password and settings were not updated")
 	}
-	if bytes.Contains(p.state.MsgPack, []byte(secret)) || bytes.Contains(p.state.JSON, []byte(secret)) || strings.Contains(fmt.Sprint(updated.Diagnostics), secret) {
+	if bytes.Contains(p.state.MsgPack, []byte(secret)) || bytes.Contains(p.state.JSON, []byte(secret)) || strings.Contains(formResourceTestDiagnosticText(updated.Diagnostics), secret) {
 		t.Fatal("password appeared in state or diagnostics")
 	}
 	version = 2
@@ -478,7 +478,7 @@ func formResourceTestStopManagingSetting(t *testing.T) {
 	}
 	one := `{"isClosed":false}`
 	plan, _ := formResourceTestPlanChange(t, p, formResourceTestChange{settings: &one})
-	if formResourceTestHasErrors(plan.Diagnostics) || len(plan.Diagnostics) == 0 || !strings.Contains(fmt.Sprint(plan.Diagnostics), "language") {
+	if formResourceTestHasErrors(plan.Diagnostics) || len(plan.Diagnostics) == 0 || !strings.Contains(formResourceTestDiagnosticText(plan.Diagnostics), "language") {
 		t.Fatal("ending key management did not warn")
 	}
 	before := len(api.calls)

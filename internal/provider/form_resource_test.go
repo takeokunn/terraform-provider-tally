@@ -61,6 +61,7 @@ type formResourceTestAPI struct {
 	hasDraftBlocks        bool
 	blockMode             string
 	hidePassword          bool
+	alwaysNullPassword    bool
 	fault                 string
 	patchSeen             bool
 	ignoreCreatePassword  bool
@@ -145,6 +146,14 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 						settings[key] = item
 					}
 				}
+				value.(map[string]any)["settings"] = settings
+			}
+			if a.alwaysNullPassword && a.settings != nil {
+				settings := make(map[string]any, len(a.settings)+1)
+				for key, item := range a.settings {
+					settings[key] = item
+				}
+				settings["password"] = nil
 				value.(map[string]any)["settings"] = settings
 			}
 			if a.hasDraftBlocks {
@@ -288,7 +297,7 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				a.settings = map[string]any{}
 			}
 			if a.changeLanguageOnPatch {
-				a.settings["language"] = "de"
+				a.settings["language"] = "zh-CN"
 			}
 			if req.URL.Path == "/forms/form1" {
 				value = map[string]any{"id": "form1"}
@@ -439,6 +448,21 @@ func formResourceTestHasErrors(diagnostics []*tfprotov6.Diagnostic) bool {
 		}
 	}
 	return false
+}
+
+func formResourceTestDiagnosticText(diagnostics []*tfprotov6.Diagnostic) string {
+	var text strings.Builder
+	for _, diagnostic := range diagnostics {
+		text.WriteString(diagnostic.Summary)
+		text.WriteByte('\n')
+		text.WriteString(diagnostic.Detail)
+		text.WriteByte('\n')
+		if diagnostic.Attribute != nil {
+			text.WriteString(fmt.Sprint(diagnostic.Attribute))
+			text.WriteByte('\n')
+		}
+	}
+	return text.String()
 }
 func (p *formResourceTestProtocol) hasID(state *tfprotov6.DynamicValue) bool {
 	p.t.Helper()
@@ -858,7 +882,7 @@ func formResourceTestInvalid(t *testing.T) {
 			if len(result.Diagnostics) == 0 || len(api.calls) != 0 {
 				t.Fatal("invalid configuration was not rejected before sending")
 			}
-			if strings.Contains(fmt.Sprint(result.Diagnostics), "protected-value") {
+			if strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "protected-value") {
 				t.Fatal("diagnostics contain a secret")
 			}
 		})

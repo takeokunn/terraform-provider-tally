@@ -73,6 +73,9 @@ func formResourceTestPasswordReview(t *testing.T) {
 		if !formResourceTestHasErrors(result.Diagnostics) {
 			t.Fatal("null observed password was accepted")
 		}
+		if strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "synthetic-secret") {
+			t.Fatal("create diagnostic disclosed the password")
+		}
 		if !formResourceTestStateFields(t, p, result.NewState)["password_version"].IsNull() {
 			t.Fatal("failed create recorded a password version")
 		}
@@ -90,7 +93,7 @@ func formResourceTestPasswordReview(t *testing.T) {
 		replacement := "different-secret"
 		before := len(api.calls)
 		rejected := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, password: &replacement})
-		if !formResourceTestHasErrors(rejected.Diagnostics) || !strings.Contains(fmt.Sprint(rejected.Diagnostics), "password_version") {
+		if !formResourceTestHasErrors(rejected.Diagnostics) || !strings.Contains(formResourceTestDiagnosticText(rejected.Diagnostics), "password_version") {
 			t.Fatal("hidden password did not require a new version")
 		}
 		for _, call := range api.calls[before:] {
@@ -120,6 +123,9 @@ func formResourceTestPasswordReview(t *testing.T) {
 		}
 		if !formResourceTestHasErrors(result.Diagnostics) {
 			t.Fatal("ignored password update succeeded")
+		}
+		if strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), secret) {
+			t.Fatal("update diagnostic disclosed the password")
 		}
 		if !formResourceTestStateFields(t, p, result.NewState)["password_version"].IsNull() {
 			t.Fatal("failed password update recorded version")
@@ -263,7 +269,7 @@ func formResourceTestUnmanagedDiagnostics(t *testing.T) {
 			api := &formResourceTestAPI{}
 			p := formResourceTestNew(t, api)
 			p.apply("["+formResourceTestTitle+"]", "DRAFT")
-			api.settings = map[string]any{"password": nil, "language": "fr", "isClosed": false, "styles": map[string]any{"label": "private-value-do-not-log"}}
+			api.settings = map[string]any{"password": nil, "language": "pt-BR", "isClosed": false}
 			api.questions = map[string]string{"q1": "Old"}
 			target := `{"isClosed":true}`
 			change := formResourceTestChange{settings: &target}
@@ -275,9 +281,16 @@ func formResourceTestUnmanagedDiagnostics(t *testing.T) {
 				api.changeLanguageOnPatch = true
 			}
 			result := formResourceTestApplyChange(t, p, change)
-			text := fmt.Sprint(result.Diagnostics)
-			if !formResourceTestHasErrors(result.Diagnostics) || !strings.Contains(text, "language") || strings.Contains(text, "private-value-do-not-log") {
+			text := formResourceTestDiagnosticText(result.Diagnostics)
+			if !formResourceTestHasErrors(result.Diagnostics) || !strings.Contains(text, "language") || strings.Contains(text, "pt-BR") || strings.Contains(text, "zh-CN") {
 				t.Fatal("unmanaged diagnostic did not identify only the key")
+			}
+			if stage == "before_form" {
+				if _, present := api.settings["language"]; present {
+					t.Fatal("language was not removed")
+				}
+			} else if api.settings["language"] != "zh-CN" {
+				t.Fatal("language was not changed")
 			}
 		})
 	}
@@ -333,6 +346,44 @@ func formResourceTestNullQuestionTitle(t *testing.T) {
 	}
 }
 
+func formResourceTestReplacementWithNullPassword(t *testing.T) {
+	api := &formResourceTestAPI{settingsMode: "replace", alwaysNullPassword: true}
+	p := formResourceTestNew(t, api)
+	p.apply("["+formResourceTestTitle+"]", "DRAFT")
+	api.settings = map[string]any{"password": nil, "isClosed": false, "language": "fr"}
+	initial := `{"isClosed":false}`
+	if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &initial}); formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("management start failed")
+	}
+	before := len(api.calls)
+	target := `{"isClosed":true}`
+	result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target})
+	if formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("replacement update failed")
+	}
+	writes := 0
+	for _, call := range api.calls[before:] {
+		if call == "PATCH /forms/form1" {
+			writes++
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("form patch count = %d, want 1", writes)
+	}
+	if _, present := api.lastSettings["password"]; present {
+		t.Fatal("unchanged password was sent")
+	}
+	if _, present := api.settings["password"]; present {
+		t.Fatal("mock did not replace settings")
+	}
+	if api.settings["isClosed"] != true || api.settings["language"] != "fr" || len(api.settings) != 2 {
+		t.Fatal("replacement did not retain the expected settings")
+	}
+	if !formResourceTestSameJSON(p.field("settings_json"), target) {
+		t.Fatal("state does not match updated settings")
+	}
+}
+
 func formResourceTestReviewSuite(t *testing.T) {
 	t.Run("password", formResourceTestPasswordReview)
 	t.Run("title_failure", formResourceTestTitleFailureBeforePublish)
@@ -341,4 +392,5 @@ func formResourceTestReviewSuite(t *testing.T) {
 	t.Run("unmanaged_diagnostics", formResourceTestUnmanagedDiagnostics)
 	t.Run("invalid_password", formResourceTestInvalidPasswordValues)
 	t.Run("null_question_title", formResourceTestNullQuestionTitle)
+	t.Run("replacement_null_password", formResourceTestReplacementWithNullPassword)
 }
