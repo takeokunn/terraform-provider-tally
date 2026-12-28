@@ -71,7 +71,7 @@
           '';
           checkProvider = pkgs.writeShellApplication {
             name = "check-provider";
-            runtimeInputs = with pkgs; [ python3 go goreleaser git coreutils ];
+            runtimeInputs = with pkgs; [ python3 go git coreutils ];
             text = ''
               export TALLY_TERRAFORM_111=${terraformVersion "1.11.0"}/bin/terraform
               export TALLY_TERRAFORM_115=${terraformVersion "1.15.9"}/bin/terraform

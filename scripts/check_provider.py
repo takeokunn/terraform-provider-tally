@@ -20,6 +20,7 @@ KEY = "tally-check-api-key-4e42f9"
 SECRET = "tally-check-write-only-8b71c3"
 MARKERS = (KEY, SECRET)
 VERSION = "0.0.1"
+GORELEASER_VERSION = "v2.12.7"
 RESOURCES = {"workspace", "folder", "form", "webhook", "invite"}
 DATA_SOURCES = {
     "me", "organization_users", "invites", "workspaces", "workspace", "folders", "forms", "form", "form_blocks", "form_questions", "submissions", "submission", "analytics_metrics", "analytics_visits", "analytics_submissions", "analytics_dimensions", "analytics_drop_off", "webhooks", "webhook_events",
@@ -81,7 +82,10 @@ def preview(work, env):
     dist = work / "distribution"
     config = work / "goreleaser.yml"
     config.write_text("dist: " + json.dumps(str(dist)) + "\n" + (ROOT / ".goreleaser.yml").read_text())
-    run(["goreleaser", "release", "--snapshot", "--skip=sign", "--config", str(config)], ROOT, env)
+    version_pin = "github.com/goreleaser/goreleaser/v2@" + GORELEASER_VERSION
+    require(version_pin in (ROOT / ".github/workflows/release.yml").read_text(), "release and preview GoReleaser versions differ")
+    run(["go", "install", version_pin], ROOT, env)
+    run([str(Path(env["GOBIN"]) / "goreleaser"), "release", "--snapshot", "--skip=sign", "--config", str(config)], ROOT, env)
     archives = list(dist.glob("terraform-provider-tally_*_*.zip"))
     require(len(archives) == 4, f"expected four release archives, got {len(archives)}")
     platforms = set()
@@ -283,7 +287,7 @@ def main():
         work = Path(tmp)
         home = work / "home"
         home.mkdir()
-        env = {"PATH": os.environ["PATH"], "HOME": str(home), "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOCACHE": str(work / "go-cache"), "GOMODCACHE": str(work / "go-mod")}
+        env = {"PATH": os.environ["PATH"], "HOME": str(home), "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOCACHE": str(work / "go-cache"), "GOMODCACHE": str(work / "go-mod"), "GOBIN": str(work / "go-bin")}
         check_tests(env)
         binary = binaries(work, env)
         preview(work, env)
