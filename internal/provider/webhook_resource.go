@@ -101,9 +101,23 @@ func (r *webhookResource) Configure(_ context.Context, req resource.ConfigureReq
 	}
 }
 
+// webhookSubscriberMissingKey is private state set while a read omits externalSubscriber.
+const webhookSubscriberMissingKey = "external_subscriber_missing"
+
 // Terraform core plans a replacement again with a null prior state before destroying the old object.
 func (*webhookResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	if !req.State.Raw.IsNull() {
+		missing, diagnostics := req.Private.GetKey(ctx, webhookSubscriberMissingKey)
+		resp.Diagnostics.Append(diagnostics...)
+		var prior, configured types.String
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("external_subscriber"), &prior)...)
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("external_subscriber"), &configured)...)
+		if !resp.Diagnostics.HasError() && missing != nil && prior.IsNull() && !configured.IsNull() {
+			resp.Diagnostics.AddError("Unable to verify webhook", "Webhook external subscriber cannot be verified.")
+		}
 		return
 	}
 	var m webhookResourceModel
@@ -479,6 +493,11 @@ func (r *webhookResource) Read(ctx context.Context, req resource.ReadRequest, re
 		resp.Diagnostics.AddError("Unable to verify webhook", err.Error())
 		return
 	}
+	var missing []byte
+	if item.subscriberMissing {
+		missing = []byte("true")
+	}
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, webhookSubscriberMissingKey, missing)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {

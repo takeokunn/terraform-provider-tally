@@ -573,6 +573,22 @@ func TestSpecWebhookSubscriberPresence(t *testing.T) {
 			if err != nil || (len(read.Diagnostics) == 0) != tc.verified {
 				t.Fatalf("diagnostics=%v %v", formResourceTestDiagnosticText(read.Diagnostics), err)
 			}
+
+			// After an import the state has no subscriber, so only the plan names one.
+			values := map[string]any{"id": "h", "form_id": "form", "url": "https://example.invalid/hook", "enabled": true, "event_types": []tftypes.Value{tftypes.NewValue(tftypes.String, "FORM_RESPONSE")}}
+			imported, err := srv.ReadResource(context.Background(), &tfprotov6.ReadResourceRequest{TypeName: "tally_webhook", CurrentState: specValue(t, typ, values)})
+			if err != nil || len(imported.Diagnostics) != 0 {
+				t.Fatalf("import read diagnostics=%v %v", formResourceTestDiagnosticText(imported.Diagnostics), err)
+			}
+			if tc.name == "same" {
+				return
+			}
+			values["external_subscriber"] = "s"
+			configured := specValue(t, typ, map[string]any{"form_id": "form", "url": "https://example.invalid/hook", "enabled": true, "external_subscriber": "s", "event_types": values["event_types"]})
+			plan, err := srv.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_webhook", PriorState: imported.NewState, ProposedNewState: specValue(t, typ, values), Config: configured, PriorPrivate: imported.Private})
+			if err != nil || (len(plan.Diagnostics) == 0) != tc.verified {
+				t.Fatalf("plan diagnostics=%v %v", formResourceTestDiagnosticText(plan.Diagnostics), err)
+			}
 		})
 	}
 }
