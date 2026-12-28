@@ -6,7 +6,9 @@ Names with leading or trailing whitespace are rejected. `allow_children_move` al
 
 ## Recovering from a failed operation
 
-If an apply fails while creating a resource, do not run `terraform apply` again until you have checked the object in Tally. Terraform may mark the resource as tainted and replace it on the next apply.
+If an apply fails while creating a resource, do not run `terraform apply` again until you have checked the object in Tally. Terraform may mark the resource as tainted.
+
+While a resource's `creation_unverified` attribute is true, the provider refuses to read, update, or delete it. Do not combine `create_before_destroy` with `-refresh=false`: without a refresh, Terraform can create a replacement before the provider refuses the deletion.
 
 ### The creation result is unknown
 
@@ -14,13 +16,13 @@ If the error leaves no ID in state, find out whether the object exists in Tally.
 
 ### Verification failed for a workspace, folder, webhook, or invite
 
-Compare the object in Tally with the ID in state. To keep a confirmed object, run `terraform untaint <address>`.
+Compare the object in Tally with the ID in state. `terraform untaint` does not lift the refusal. Follow the steps in the error message.
 
 ### Verification failed for a form
 
 The provider refuses to delete a form whose creation was never verified, even after `terraform untaint`. Check whether the form with the ID in state exists in Tally, then run `terraform state rm <address>`. If the form exists, run `terraform import <address> <id>`. If it does not, run `terraform apply` to create it.
 
-With `create_before_destroy`, an apply creates the replacement before the provider refuses the deletion. In that case `terraform state rm` removes both forms from state. First record both IDs from `terraform show`. After removing them, import the form you keep and delete the other in Tally if you no longer need it.
+With `create_before_destroy` and `-refresh=false`, an apply creates the replacement before the provider refuses the deletion. In that case `terraform state rm` removes both forms from state. First record both IDs from `terraform show`. After removing them, import the form you keep and delete the other in Tally if you no longer need it.
 
 ### A folder was deleted outside Terraform
 
