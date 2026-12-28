@@ -22,6 +22,7 @@ type workspaceFolderTransport struct {
 	parent           *string
 	withParent       bool
 	withChild        bool
+	withGrandchild   bool
 	withForm         bool
 	badPage          bool
 	patchBody        map[string]any
@@ -68,6 +69,9 @@ func (m *workspaceFolderTransport) RoundTrip(r *http.Request) (*http.Response, e
 		}
 		if m.withChild && listWorkspace == "w" {
 			items = append(items, map[string]any{"id": "c", "workspaceId": "w", "name": "child", "parentId": "f"})
+		}
+		if m.withGrandchild && listWorkspace == "w" {
+			items = append(items, map[string]any{"id": "g", "workspaceId": "w", "name": "grandchild", "parentId": "c"})
 		}
 		out = items
 	} else if (path == "/workspaces/w" || (m.folder && path == "/workspaces/x")) && r.Method == "GET" {
@@ -684,14 +688,39 @@ func workspaceFolderRegressionCases(t *testing.T) {
 			workspace string
 			parent    any
 		}{{"w", "p"}, {"x", nil}} {
-			proposed := folderValue(t, typ, target.workspace, target.parent, nil, "f", "initial")
+			proposed := folderValue(t, typ, target.workspace, target.parent, nil, tftypes.UnknownValue, "initial")
 			config := folderValue(t, typ, target.workspace, target.parent, nil, nil, "initial")
 			res, err := srv.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: kind, PriorState: prior, ProposedNewState: proposed, Config: config})
 			if err != nil || len(res.Diagnostics) != 0 || len(res.RequiresReplace) != 0 {
 				t.Fatalf("move requires replacement: %v %v", res, err)
 			}
+			id, _ := workspaceFolderFields(t, typ, res.PlannedState)
+			if id != "f" {
+				t.Fatalf("move plan changed ID: %q", id)
+			}
 		}
 	})
+	for _, folder := range []bool{false, true} {
+		label, id := "workspace", "w"
+		if folder {
+			label, id = "folder", "f"
+		}
+		t.Run(label+" rename plan preserves ID", func(t *testing.T) {
+			m := &workspaceFolderTransport{folder: folder, exists: true, name: "initial"}
+			srv, typ, kind := workspaceFolderSetup(t, m)
+			prior := workspaceFolderValue(t, typ, folder, id, "initial")
+			proposed := workspaceFolderValue(t, typ, folder, tftypes.UnknownValue, "renamed")
+			config := workspaceFolderValue(t, typ, folder, nil, "renamed")
+			res, err := srv.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: kind, PriorState: prior, ProposedNewState: proposed, Config: config})
+			if err != nil || len(res.Diagnostics) != 0 || len(res.RequiresReplace) != 0 {
+				t.Fatalf("rename plan: %v %v", res, err)
+			}
+			got, _ := workspaceFolderFields(t, typ, res.PlannedState)
+			if got != id {
+				t.Fatalf("rename plan changed ID: %q", got)
+			}
+		})
+	}
 	t.Run("read after moving to root clears parent", func(t *testing.T) {
 		parent := "p"
 		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true, parent: &parent}
@@ -738,6 +767,19 @@ func workspaceFolderRegressionCases(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unapplied folder parent PATCH fails verification", func(t *testing.T) {
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true, ignorePatch: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		prior := folderValue(t, typ, "w", nil, nil, "f", "initial")
+		plan := folderValue(t, typ, "w", "p", nil, "f", "initial")
+		res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: prior, PlannedState: plan, Config: plan})
+		if err != nil || len(res.Diagnostics) == 0 || m.patchBody == nil {
+			t.Fatalf("unapplied parent PATCH accepted: %v %v", res, err)
+		}
+		if m.parent != nil {
+			t.Fatalf("mock unexpectedly changed parent: %v", m.parent)
+		}
+	})
 	t.Run("descendant cannot become parent even with permission", func(t *testing.T) {
 		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withChild: true}
 		srv, typ, kind := workspaceFolderSetup(t, m)
@@ -746,6 +788,17 @@ func workspaceFolderRegressionCases(t *testing.T) {
 		res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: prior, PlannedState: plan, Config: plan})
 		if err != nil || len(res.Diagnostics) == 0 {
 			t.Fatalf("descendant parent accepted: %v %v", res, err)
+		}
+		noRequest(t, m, "PATCH")
+	})
+	t.Run("grandchild cannot become parent even with permission", func(t *testing.T) {
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withChild: true, withGrandchild: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		prior := folderValue(t, typ, "w", nil, nil, "f", "initial")
+		plan := folderValue(t, typ, "w", "g", true, "f", "initial")
+		res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: prior, PlannedState: plan, Config: plan})
+		if err != nil || len(res.Diagnostics) == 0 {
+			t.Fatalf("grandchild parent accepted: %v %v", res, err)
 		}
 		noRequest(t, m, "PATCH")
 	})
