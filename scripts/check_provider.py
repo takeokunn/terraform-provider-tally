@@ -362,6 +362,37 @@ def data_sources(tf, work, api, url, binary):
     api.webhook = None
 
 
+def unverified_form(tf, work, api, url, binary):
+    directory, env = terraform(tf, work, "unverified-form", form_config(password=True), url, binary)
+    start = len(api.requests)
+
+    def writes(method):
+        return sum(request[0] == method and request[1].startswith("/forms") for request in api.requests[start:])
+
+    def refused(*args):
+        result = tf_run(tf, directory, env, *args, "-input=false", "-auto-approve", allowed=(1,))
+        output = b" ".join(result.stderr.split())
+        require(b"Unverified form is not deleted" in output, f"{args[0]} did not refuse to delete the unverified form")
+        require(writes("DELETE") == 0, "an unverified form was deleted")
+
+    api.deny_form_reads = 1
+    result = tf_run(tf, directory, {**env, "TF_LOG": "TRACE"}, "apply", "-input=false", "-auto-approve", allowed=(1,))
+    require(b"terraform state rm" in b" ".join(result.stderr.split()), "the failed create lacks recovery steps")
+    plan = tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(2,))
+    require(b"must be replaced" in plan.stdout, "the unverified form was not planned for replacement")
+    refused("apply")
+    tf_run(tf, directory, env, "apply", "-refresh-only", "-input=false", "-auto-approve")
+    refused("apply")
+    tf_run(tf, directory, env, "untaint", "tally_form.example")
+    refused("destroy")
+    require(writes("POST") == 1, "the unverified form was created again")
+    tf_run(tf, directory, env, "state", "rm", "tally_form.example")
+    tf_run(tf, directory, env, "import", "-input=false", "tally_form.example", "form1")
+    converge(tf, directory, {**env, "TF_LOG": "TRACE"}, "the password was not planned after import")
+    tf_run(tf, directory, env, "destroy", "-input=false", "-auto-approve")
+    require(api.form is None and writes("DELETE") == 1, "the recovered form was not deleted")
+
+
 def run_cli(tf, work, binary):
     api = MockAPI(KEY, SECRET)
     url = api.start()
@@ -372,8 +403,9 @@ def run_cli(tf, work, binary):
         folder = lambda name: f'resource "tally_folder" "example" {{\n  workspace_id = "work1"\n  name = "{name}"\n  allow_children_move = true\n}}\n'
         lifecycle(tf, work, api, url, binary, "folder", folder("Before"), [folder("After")], "work1/folder1", [("name", lambda: api.folder.update(name="Drifted"))])
         lifecycle(tf, work, api, url, binary, "form", form_config(), [form_config("PUBLISHED"), form_config("PUBLISHED", True), form_config("PUBLISHED", True, True), form_config("PUBLISHED", True, True, True)], "form1")
+        unverified_form(tf, work, api, url, binary)
         seed_form(api)
-        secrets = '  signing_secret_wo = var.signing_secret\n  signing_secret_version = 1\n  headers_wo = { "X-Tally-Check" = var.header_value }\n  headers_version = 1\n'
+        secrets ='  signing_secret_wo = var.signing_secret\n  signing_secret_version = 1\n  headers_wo = { "X-Tally-Check" = var.header_value }\n  headers_version = 1\n'
         webhook = lambda suffix: (ephemeral_variable("signing_secret") + ephemeral_variable("header_value") if suffix == "after" else "") + 'resource "tally_webhook" "example" {\n  form_id = "form1"\n  url = "https://example.invalid/' + suffix + '"\n  event_types = ["FORM_RESPONSE"]\n  enabled = true\n' + (secrets if suffix == "after" else "") + '}\n'
         webhook_drifts = [("url", lambda: api.webhook.update(url="https://example.invalid/drifted")), ("isEnabled", lambda: api.webhook.update(isEnabled=False))]
         lifecycle(tf, work, api, url, binary, "webhook", webhook("before"), [webhook("after")], "form1/hook1", webhook_drifts)

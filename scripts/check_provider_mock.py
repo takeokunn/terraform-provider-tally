@@ -22,6 +22,7 @@ class MockAPI:
         self.invite = None
         self.question = "Question"
         self.invite_sequence = 0
+        self.deny_form_reads = 0
 
     def page(self, key, items, total_key="total"):
         return {key: items, "page": 1, "limit": 50, "hasMore": False, total_key: len(items)}
@@ -105,6 +106,9 @@ class MockAPI:
                 return 404, {}
             if len(parts) == 2:
                 if method == "GET":
+                    if self.deny_form_reads:
+                        self.deny_form_reads -= 1
+                        return 403, {}
                     return 200, self.form
                 if method == "PATCH":
                     self.form.update(body)

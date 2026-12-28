@@ -72,6 +72,9 @@ type formResourceTestAPI struct {
 	changeLanguageOnPatch bool
 	rewriteTextOnPatch    bool
 	keepOnDelete          bool
+	readSettings          string
+	badCreateStatus       bool
+	readFolder            string
 }
 
 func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -135,6 +138,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			if a.badCreate {
 				value = map[string]any{"error": "invalid"}
 			}
+			if a.badCreateStatus {
+				value.(map[string]any)["status"] = "PUBLISHED"
+			}
 		case req.Method == "GET" && req.URL.Path == "/forms/form1":
 			if !a.exists {
 				status = 404
@@ -157,6 +163,19 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				}
 				settings["password"] = nil
 				value.(map[string]any)["settings"] = settings
+			}
+			switch a.readSettings {
+			case "null":
+				value.(map[string]any)["settings"] = nil
+			case "absent":
+				delete(value.(map[string]any), "settings")
+			case "array":
+				value.(map[string]any)["settings"] = []any{}
+			case "string":
+				value.(map[string]any)["settings"] = "settings"
+			}
+			if a.readFolder != "" {
+				value.(map[string]any)["folderId"] = a.readFolder
 			}
 			if a.hasDraftBlocks {
 				value.(map[string]any)["hasDraftBlocks"] = true

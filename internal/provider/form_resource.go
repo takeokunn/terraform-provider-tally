@@ -526,31 +526,44 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	m.PasswordVersion = types.Int64Null()
 	m.Password = types.StringNull()
 	m.PasswordClear = types.BoolNull()
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, formResourceUnverified, []byte("true"))...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	if result.WorkspaceID != m.WorkspaceID.ValueString() || result.Name == nil || (title != nil && *result.Name != *title) || result.Status != m.Status.ValueString() {
-		resp.Diagnostics.AddError("Unable to verify created form", "Check the ID in Terraform state against Tally. If the form should remain managed, run terraform untaint before retrying.")
+		resp.Diagnostics.AddError("Unable to verify created form", "The create response does not match the request. "+formResourceRecovery)
 		return
 	}
 	created, err := r.fetch(ctx, result.ID)
 	if err != nil || created.WorkspaceID != m.WorkspaceID.ValueString() || created.Status != m.Status.ValueString() || (title != nil && *created.Name != *title) || !formResourceJSONEqual(string(created.Blocks), m.Blocks.ValueString()) || !formResourceSettingsMatch(m.Settings, created.Settings) {
-		resp.Diagnostics.AddError("Unable to verify created form", "Check the ID in Terraform state and the form in Tally. If the form should remain managed, run terraform untaint before retrying.")
+		resp.Diagnostics.AddError("Unable to verify created form", "The form could not be read back as configured. "+formResourceRecovery)
 		return
 	}
 	if passwordChange {
 		var settings map[string]json.RawMessage
-		if json.Unmarshal(created.Settings, &settings) == nil {
-			if value, present := settings["password"]; present && strings.TrimSpace(string(value)) == "null" {
-				resp.Diagnostics.AddError("Unable to verify created form", "The password was not retained. Check the form in Tally and run terraform untaint before retrying.")
-				return
-			}
+		if json.Unmarshal(created.Settings, &settings) != nil || settings == nil {
+			resp.Diagnostics.AddError("Unable to verify created form", "The response has no settings object, so the password cannot be verified. "+formResourceRecovery)
+			return
+		}
+		if value, present := settings["password"]; present && strings.TrimSpace(string(value)) == "null" {
+			resp.Diagnostics.AddError("Unable to verify created form", "The password was not retained. "+formResourceRecovery)
+			return
 		}
 	}
 	m.PasswordVersion = passwordVersion
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, formResourceUnverified, nil)...)
 }
+
+// formResourceUnverified is the private state key of a created form that was never read back as configured.
+const formResourceUnverified = "unverified_create"
+
+const formResourceRecovery = "Terraform will not delete this form. Check the ID in Terraform state against Tally, then run terraform state rm on this resource and terraform import with that ID. If the form does not exist, run terraform state rm only."
+
 func formResourceNotFound(err error) bool {
 	var e *tally.Error
 	return errors.As(err, &e) && e.Kind == tally.NotFound
@@ -667,6 +680,15 @@ func (r *formResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 	if !formResourceValidID(m.ID) {
 		resp.Diagnostics.AddError("Invalid form ID", "The form ID is missing or invalid.")
+		return
+	}
+	unverified, diagnostics := req.Private.GetKey(ctx, formResourceUnverified)
+	resp.Diagnostics.Append(diagnostics...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if unverified != nil {
+		resp.Diagnostics.AddError("Unverified form is not deleted", "This form was never verified after its creation. "+formResourceRecovery)
 		return
 	}
 	ctx, cancel := tally.OperationContext(ctx)

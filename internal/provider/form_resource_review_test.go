@@ -399,7 +399,82 @@ func formResourceTestPatchRequestedSettingsOnly(t *testing.T) {
 	}
 }
 
+func formResourceTestCreateWithoutSettingsObject(t *testing.T) {
+	for _, mode := range []string{"null", "absent", "array", "string"} {
+		t.Run(mode, func(t *testing.T) {
+			api := &formResourceTestAPI{readSettings: mode}
+			p := formResourceTestNew(t, api)
+			result := formResourceTestCreatePassword(t, p, "synthetic-secret")
+			if !api.createPasswordPresent {
+				t.Fatal("create did not send the password")
+			}
+			if !formResourceTestHasErrors(result.Diagnostics) {
+				t.Fatal("create without a readable settings object succeeded")
+			}
+			if !formResourceTestStateFields(t, p, result.NewState)["password_version"].IsNull() {
+				t.Fatal("failed create recorded a password version")
+			}
+		})
+	}
+}
+
+func formResourceTestUnverifiedCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		api  formResourceTestAPI
+	}{
+		{"read denied", formResourceTestAPI{failMethod: "GET", failStatus: 403, failures: 1}},
+		{"response mismatch", formResourceTestAPI{badCreateStatus: true}},
+		{"read mismatch", formResourceTestAPI{alterCreate: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := tc.api
+			p := formResourceTestNew(t, &api)
+			config := p.values("["+formResourceTestTitle+","+formResourceTestText+"]", "DRAFT", nil, nil)
+			proposed := p.values("["+formResourceTestTitle+","+formResourceTestText+"]", "DRAFT", tftypes.UnknownValue, tftypes.UnknownValue)
+			ctx := context.Background()
+			plan, err := p.server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, ProposedNewState: proposed, Config: config})
+			if err != nil || formResourceTestHasErrors(plan.Diagnostics) {
+				t.Fatal("create did not plan")
+			}
+			created, err := p.server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: plan.PlannedState, Config: config, PlannedPrivate: plan.PlannedPrivate})
+			if err != nil || !formResourceTestHasErrors(created.Diagnostics) || !p.hasID(created.NewState) {
+				t.Fatalf("unverified create: %v %v", created, err)
+			}
+			if !strings.Contains(formResourceTestDiagnosticText(created.Diagnostics), "terraform state rm") {
+				t.Fatal("diagnostic lacks the recovery steps")
+			}
+			refreshed, err := p.server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_form", CurrentState: created.NewState, Private: created.Private})
+			if err != nil || formResourceTestHasErrors(refreshed.Diagnostics) {
+				t.Fatalf("refresh: %v %v", refreshed, err)
+			}
+			before := len(api.calls)
+			deleted, err := p.server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: refreshed.NewState, PlannedState: p.null(), Config: p.null(), PlannedPrivate: refreshed.Private})
+			if err != nil || !formResourceTestHasErrors(deleted.Diagnostics) || !p.hasID(deleted.NewState) || !api.exists {
+				t.Fatalf("unverified form was deleted: %v %v", deleted, err)
+			}
+			if len(api.calls) != before {
+				t.Fatalf("delete of an unverified form reached the API: %v", api.calls[before:])
+			}
+		})
+	}
+	t.Run("verified", func(t *testing.T) {
+		api := &formResourceTestAPI{}
+		p := formResourceTestNew(t, api)
+		created := formResourceTestCreatePassword(t, p, "synthetic-secret")
+		if formResourceTestHasErrors(created.Diagnostics) {
+			t.Fatal("create failed")
+		}
+		deleted, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: created.NewState, PlannedState: p.null(), Config: p.null(), PlannedPrivate: created.Private})
+		if err != nil || formResourceTestHasErrors(deleted.Diagnostics) || api.exists {
+			t.Fatalf("verified form was not deleted: %v %v", deleted, err)
+		}
+	})
+}
+
 func formResourceTestReviewSuite(t *testing.T) {
+	t.Run("create_without_settings_object", formResourceTestCreateWithoutSettingsObject)
+	t.Run("unverified_create", formResourceTestUnverifiedCreate)
 	t.Run("patch_requested_settings_only", formResourceTestPatchRequestedSettingsOnly)
 	t.Run("password", formResourceTestPasswordReview)
 	t.Run("title_failure", formResourceTestTitleFailureBeforePublish)
