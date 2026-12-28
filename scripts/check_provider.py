@@ -672,15 +672,52 @@ def resource_failures(tf, work, name, mode, binary):
             kept = first.returncode == 1 and state[0] is None and unverified and methods == ["POST", "POST"] and second.returncode == 1
             report("create, " + label, kept, start, summary(first), f"state={state}", f"next apply {summary(second)}", f"state={managed()}")
 
-        # The recovery steps of docs/index.md.
-        import_id = {"workspace": "{}", "folder": "work1/{}", "webhook": "form1/{}", "invite": "org1/{}"}
+        # The recovery steps of docs/index.md. The configurations that look an object up
+        # are read from that document, so the steps run as written.
+        import_id = {"workspace": "{}", "folder": "work1/{}", "webhook": "form1/{}", "invite": "org1/{}", "form": "{}"}
         address = f"tally_{name}.example"
+        looked_up = []
 
-        def adopt(object_id):
+        def lookup():
+            if not looked_up:
+                section = (ROOT / "docs" / "index.md").read_text().split("\n### Looking up an object\n")[1]
+                blocks = re.findall(r"```hcl\n(.*?)```", section, re.S)
+                require(len(blocks) == 6, "the lookup configurations changed")
+                text = blocks[0] + blocks[1 + ("workspace", "folder", "webhook", "invite", "form").index(name)]
+                for placeholder, value in (("<workspace_id>", "work1"), ("<form_id>", "form1"), ("<organization_id>", "org1"), ("<email>", f"{before}@example.invalid")):
+                    text = text.replace(placeholder, value)
+                looked_up.append(terraform(tf, work, f"lookup-{name}-{mode}", "", url, binary))
+                (looked_up[0][0] / "main.tf").write_text(text)
+            output = tf_run(tf, *looked_up[0], "plan", "-input=false").stdout.decode()
+            require("Changes to Outputs:" in output, "the lookup plan shows no output")
+            entries = [dict(re.findall(r'(\w+)\s+= "([^"]*)"', entry)) for entry in re.findall(r"\{([^{}]*)\}", output.split("Changes to Outputs:")[1])]
+            # Pick the entry that matches the configuration, as the document says.
+            key, value = {"workspace": ("name", before), "folder": ("name", before), "webhook": ("url", f"https://example.invalid/{before}"), "invite": ("email", f"{before}@example.invalid"), "form": ("name", "Example")}[name]
+            return [entry["id"] for entry in entries if entry.get(key) == value]
+
+        def preview():
+            return tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(0, 1, 2)).returncode
+
+        def forget():
+            if instance() is not None:
+                tf_run(tf, directory, env, "state", "rm", address)
+
+        def adopt(found):
             write_config(directory, config(before))
-            tf_run(tf, directory, env, "import", "-input=false", address, import_id[name].format(object_id))
-            result = tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(0, 2))
-            return result.returncode == 0 and managed()[0] == object_id
+            if len(found) != 1:
+                return False
+            imported = tf_run(tf, directory, env, "import", "-input=false", address, import_id[name].format(found[0]), allowed=(0, 1))
+            if imported.returncode != 0:
+                return False
+            # An imported form has no settings_json in state, so the first plan updates it.
+            if name == "form" and preview() == 2:
+                if planned(tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(0, 2))) != "will be updated in-place" or apply().returncode != 0:
+                    return False
+            return preview() == 0 and managed()[0] == found[0]
+
+        def methods(start):
+            # The update that follows a form import is not a second creation.
+            return [line.split()[0] for line in writes(start) if (name, line.split()[0]) != ("form", "PATCH")]
 
         def recovery(label, fault, present=True, identified=True):
             start = reset()
@@ -688,30 +725,37 @@ def resource_failures(tf, work, name, mode, binary):
             apply()
             api.fault = None
             unverified = marked()
-            object_id = managed()[0] if identified else api.invite["id"]
+            object_id = managed()[0]
             stopped = refused(apply())
             shown = tf_run(tf, directory, env, "show").stdout
-            tf_run(tf, directory, env, "state", "rm", address)
-            if present:
-                recovered = adopt(object_id)
-            else:
+            if not present:
                 setattr(api, name, None)
-                recovered = apply().returncode == 0 and not marked()
-                recovered = recovered and tf_run(tf, directory, env, "plan", "-input=false", "-detailed-exitcode", allowed=(0, 2)).returncode == 0
-            posts = [line.split()[0] for line in writes(start)]
-            kept = unverified and stopped and recovered and posts == ["POST"] * (1 if present else 2) and (not identified or object_id.encode() in shown)
-            report("recovery, " + label, kept, start, f"state={managed()}")
+            found = lookup()
+            forget()
+            if present:
+                recovered = adopt(found)
+            else:
+                sent = len(writes(start))
+                previewed = preview() == 2 and len(writes(start)) == sent
+                recovered = previewed and not found and apply().returncode == 0 and not marked() and preview() == 0
+            posts = methods(start)
+            # The ID found matches the one in state, unless the state has none.
+            matched = (object_id is not None and object_id.encode() in shown and (not present or found == [object_id])) if identified else object_id is None
+            kept = unverified and stopped and matched and recovered and posts == ["POST"] * (1 if present else 2)
+            report("recovery, " + label, kept, start, f"found={found}", f"state={managed()}")
 
         def recovery_unlisted(label):
             # Applying again while the invitation is still unlisted sends it a second time.
             start = reset()
             api.fault = after("POST", hide_invite)
             apply()
-            tf_run(tf, directory, env, "state", "rm", address)
+            found = lookup()
+            forget()
+            previewed = preview() == 2 and len(writes(start)) == 1
             apply()
             api.fault = None
-            kept = writes(start) == ["POST /organizations/org1/invites"] * 2
-            report("recovery, " + label, kept, start, f"state={managed()}")
+            kept = not found and previewed and writes(start) == ["POST /organizations/org1/invites"] * 2
+            report("recovery, " + label, kept, start, f"found={found}", f"state={managed()}")
 
         def recovery_without_refresh(label, fault, entries, listed=True):
             start = reset()
@@ -720,17 +764,17 @@ def resource_failures(tf, work, name, mode, binary):
             apply()
             if listed:
                 api.fault = None
-            tf_run(tf, directory, env, "apply", "-refresh=false", "-input=false", "-auto-approve", allowed=(1,))
+            second = tf_run(tf, directory, env, "apply", "-refresh=false", "-input=false", "-auto-approve", allowed=(0, 1))
             api.fault = None
-            found = len(json.loads((directory / "terraform.tfstate").read_text())["resources"][0]["instances"])
+            counted = len(json.loads((directory / "terraform.tfstate").read_text())["resources"][0]["instances"])
             shown = tf_run(tf, directory, env, "show").stdout
-            object_id = managed()[0] if listed else api.invite["id"]
-            tf_run(tf, directory, env, "state", "rm", address)
+            found = lookup()
+            forget()
             removed = instance() is None
-            recovered = adopt(object_id)
-            posts = [line.split()[0] for line in writes(start)]
-            kept = found == entries and (b"deposed" in shown) == (entries == 2) and removed and recovered and posts == ["POST"] * entries
-            report("recovery, " + label, kept, start, f"entries={found}", f"state={managed()}")
+            recovered = adopt(found)
+            posts = methods(start)
+            kept = second.returncode == 1 and counted == entries and (b"deposed" in shown) == (entries == 2) and removed and recovered and posts == ["POST"] * entries
+            report("recovery, " + label, kept, start, f"entries={counted}", f"found={found}", f"state={managed()}")
 
         def lost_unlisted(label):
             # The first response is lost and the invitation stays absent from both lists.
@@ -790,7 +834,7 @@ def resource_failures(tf, work, name, mode, binary):
                 for status, body in ((200, {}), (202, None)):
                     accepted(f"response status {status}", status, body, True)
                     accepted(f"response status {status}, absent from both lists", status, body, False)
-        if mode == "null" and name != "form":
+        if mode == "null":
             recovery("verification failed", denied)
             recovery("verification failed, object absent", denied, present=False)
             if name != "invite":
