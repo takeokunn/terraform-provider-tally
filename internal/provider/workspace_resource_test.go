@@ -16,20 +16,24 @@ import (
 )
 
 type workspaceFolderTransport struct {
-	folder         bool
-	exists         bool
-	name           string
-	parent         *string
-	withParent     bool
-	withChild      bool
-	withForm       bool
-	badPage        bool
-	patchBody      map[string]any
-	location       string
-	denyAfterWrite bool
-	next           int
-	denied         bool
-	requests       []string
+	folder           bool
+	exists           bool
+	name             string
+	parent           *string
+	withParent       bool
+	withChild        bool
+	withForm         bool
+	badPage          bool
+	patchBody        map[string]any
+	location         string
+	denyAfterWrite   bool
+	next             int
+	denied           bool
+	failFolders      bool
+	failPost         bool
+	wrongWorkspaceID bool
+	ignorePatch      bool
+	requests         []string
 }
 
 func (m *workspaceFolderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -41,12 +45,14 @@ func (m *workspaceFolderTransport) RoundTrip(r *http.Request) (*http.Response, e
 		status = 403
 	} else if path == "/forms" {
 		out = map[string]any{"items": []any{}, "page": 1, "limit": 50, "total": 0, "hasMore": false}
-		if m.withForm {
+		if m.withForm && r.URL.Query().Get("workspaceIds") == "w" {
 			out = map[string]any{"items": []any{map[string]any{"id": "form"}}, "page": 1, "limit": 50, "total": 1, "hasMore": false}
 		}
 		if m.badPage {
 			out = map[string]any{"items": []any{}, "page": 1, "limit": 50, "total": 1, "hasMore": true}
 		}
+	} else if m.failFolders && path == "/workspaces/w/folders" && r.Method == "GET" {
+		status = 403
 	} else if (path == "/workspaces/w/folders" || path == "/workspaces/x/folders") && r.Method == "GET" {
 		items := []any{}
 		location := m.location
@@ -73,7 +79,12 @@ func (m *workspaceFolderTransport) RoundTrip(r *http.Request) (*http.Response, e
 				n = m.name
 			}
 			out = map[string]any{"id": strings.TrimPrefix(path, "/workspaces/"), "name": n}
+			if m.wrongWorkspaceID {
+				out = map[string]any{"id": "other", "name": n}
+			}
 		}
+	} else if m.failPost && r.Method == "POST" {
+		status = 500
 	} else if (path == "/workspaces" || path == "/workspaces/w/folders") && r.Method == "POST" {
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
@@ -94,6 +105,9 @@ func (m *workspaceFolderTransport) RoundTrip(r *http.Request) (*http.Response, e
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		m.patchBody = b
+		if m.ignorePatch {
+			return &http.Response{StatusCode: 204, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		}
 		if w, ok := b["workspaceId"].(string); ok {
 			m.location = w
 		}
@@ -541,5 +555,209 @@ func TestWorkspaceFolder(t *testing.T) {
 		if err = fields["workspace_id"].As(&wid); err != nil || wid != "x" {
 			t.Fatalf("moved workspace lost: %s %v", wid, err)
 		}
+	})
+	t.Run("regression cases", workspaceFolderRegressionCases)
+}
+
+func workspaceFolderRegressionCases(t *testing.T) {
+	ctx := context.Background()
+	folderValue := func(t *testing.T, typ tftypes.Type, workspace string, parent any, allow any, id any, name string) *tfprotov6.DynamicValue {
+		t.Helper()
+		v := tftypes.NewValue(typ, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, id), "workspace_id": tftypes.NewValue(tftypes.String, workspace), "name": tftypes.NewValue(tftypes.String, name), "parent_id": tftypes.NewValue(tftypes.String, parent), "allow_children_move": tftypes.NewValue(tftypes.Bool, allow)})
+		d, err := tfprotov6.NewDynamicValue(typ, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &d
+	}
+	noRequest := func(t *testing.T, m *workspaceFolderTransport, method string) {
+		t.Helper()
+		for _, call := range m.requests {
+			if strings.HasPrefix(call, method+" ") {
+				t.Fatalf("unexpected %s: %v", method, m.requests)
+			}
+		}
+	}
+	t.Run("child only blocks move", func(t *testing.T) {
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true, withChild: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		state := folderValue(t, typ, "w", nil, nil, "f", "initial")
+		plan := folderValue(t, typ, "w", "p", nil, "f", "initial")
+		res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: plan})
+		if err != nil || len(res.Diagnostics) == 0 {
+			t.Fatalf("child-only move accepted: %v %v", res, err)
+		}
+		noRequest(t, m, "PATCH")
+	})
+	for _, folder := range []bool{false, true} {
+		label := "workspace"
+		if folder {
+			label = "folder"
+		}
+		t.Run("delete checks forms in "+label, func(t *testing.T) {
+			m := &workspaceFolderTransport{folder: folder, exists: true, name: "initial", withForm: true}
+			srv, typ, kind := workspaceFolderSetup(t, m)
+			id := "w"
+			if folder {
+				id = "f"
+			}
+			state := workspaceFolderValue(t, typ, folder, id, "initial")
+			null := workspaceFolderValue(t, typ, folder, nil, nil)
+			res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: null, Config: null})
+			if err != nil || len(res.Diagnostics) == 0 || !m.exists {
+				t.Fatalf("delete with forms accepted: %v %v", res, err)
+			}
+			noRequest(t, m, "DELETE")
+		})
+	}
+	t.Run("move checks source forms", func(t *testing.T) {
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withForm: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		state := folderValue(t, typ, "w", nil, nil, "f", "initial")
+		plan := folderValue(t, typ, "x", nil, nil, "f", "initial")
+		res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: plan, Config: plan})
+		if err != nil || len(res.Diagnostics) == 0 {
+			t.Fatalf("move with source forms accepted: %v %v", res, err)
+		}
+		noRequest(t, m, "PATCH")
+	})
+	t.Run("folder list failure blocks workspace deletion", func(t *testing.T) {
+		m := &workspaceFolderTransport{exists: true, name: "initial", failFolders: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		state := workspaceFolderValue(t, typ, false, "w", "initial")
+		null := workspaceFolderValue(t, typ, false, nil, nil)
+		res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: state, PlannedState: null, Config: null})
+		if err != nil || len(res.Diagnostics) == 0 || !m.exists {
+			t.Fatalf("delete after folder-list failure: %v %v", res, err)
+		}
+		noRequest(t, m, "DELETE")
+	})
+	t.Run("workspace read rejects different identity", func(t *testing.T) {
+		m := &workspaceFolderTransport{exists: true, name: "initial", wrongWorkspaceID: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		state := workspaceFolderValue(t, typ, false, "w", "initial")
+		res, err := srv.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: kind, CurrentState: state})
+		if err != nil || len(res.Diagnostics) == 0 || res.NewState == nil {
+			t.Fatalf("mismatched identity accepted: %v %v", res, err)
+		}
+		id, _ := workspaceFolderFields(t, typ, res.NewState)
+		if id != "w" {
+			t.Fatalf("identity changed to %q", id)
+		}
+	})
+	for _, folder := range []bool{false, true} {
+		label := "workspace"
+		if folder {
+			label = "folder"
+		}
+		t.Run("failed "+label+" creation is not retried", func(t *testing.T) {
+			m := &workspaceFolderTransport{folder: folder, failPost: true}
+			srv, typ, kind := workspaceFolderSetup(t, m)
+			null := workspaceFolderValue(t, typ, folder, nil, nil)
+			plan := workspaceFolderValue(t, typ, folder, tftypes.UnknownValue, "created")
+			res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: null, PlannedState: plan, Config: plan})
+			if err != nil || len(res.Diagnostics) == 0 {
+				t.Fatalf("failed POST accepted: %v %v", res, err)
+			}
+			count := 0
+			for _, call := range m.requests {
+				if strings.HasPrefix(call, "POST ") {
+					count++
+				}
+			}
+			if count != 1 || m.exists {
+				t.Fatalf("POST count=%d exists=%v calls=%v", count, m.exists, m.requests)
+			}
+			if res.NewState != nil {
+				v, err := res.NewState.Unmarshal(typ)
+				if err != nil || !v.IsNull() {
+					t.Fatalf("failed create left state: %v %v", v, err)
+				}
+			}
+		})
+	}
+	t.Run("move plans never replace", func(t *testing.T) {
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		prior := folderValue(t, typ, "w", nil, nil, "f", "initial")
+		for _, target := range []struct {
+			workspace string
+			parent    any
+		}{{"w", "p"}, {"x", nil}} {
+			proposed := folderValue(t, typ, target.workspace, target.parent, nil, "f", "initial")
+			config := folderValue(t, typ, target.workspace, target.parent, nil, nil, "initial")
+			res, err := srv.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{TypeName: kind, PriorState: prior, ProposedNewState: proposed, Config: config})
+			if err != nil || len(res.Diagnostics) != 0 || len(res.RequiresReplace) != 0 {
+				t.Fatalf("move requires replacement: %v %v", res, err)
+			}
+		}
+	})
+	t.Run("read after moving to root clears parent", func(t *testing.T) {
+		parent := "p"
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true, parent: &parent}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		prior := folderValue(t, typ, "w", "p", nil, "f", "initial")
+		plan := folderValue(t, typ, "w", nil, nil, "f", "initial")
+		updated, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: prior, PlannedState: plan, Config: plan})
+		if err != nil || len(updated.Diagnostics) != 0 {
+			t.Fatalf("move to root: %v %v", updated, err)
+		}
+		read, err := srv.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: kind, CurrentState: prior})
+		if err != nil || len(read.Diagnostics) != 0 {
+			t.Fatalf("read after root move: %v %v", read, err)
+		}
+		v, err := read.NewState.Unmarshal(typ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]tftypes.Value
+		if err = v.As(&fields); err != nil {
+			t.Fatal(err)
+		}
+		if !fields["parent_id"].IsNull() {
+			t.Fatalf("parent survived root move: %v", fields["parent_id"])
+		}
+	})
+	for _, folder := range []bool{false, true} {
+		label := "workspace"
+		if folder {
+			label = "folder"
+		}
+		t.Run("unapplied "+label+" PATCH fails verification", func(t *testing.T) {
+			m := &workspaceFolderTransport{folder: folder, exists: true, name: "initial", ignorePatch: true}
+			srv, typ, kind := workspaceFolderSetup(t, m)
+			id := "w"
+			if folder {
+				id = "f"
+			}
+			prior := workspaceFolderValue(t, typ, folder, id, "initial")
+			plan := workspaceFolderValue(t, typ, folder, id, "renamed")
+			res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: prior, PlannedState: plan, Config: plan})
+			if err != nil || len(res.Diagnostics) == 0 || m.patchBody == nil {
+				t.Fatalf("unapplied PATCH accepted: %v %v", res, err)
+			}
+		})
+	}
+	t.Run("descendant cannot become parent even with permission", func(t *testing.T) {
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withChild: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		prior := folderValue(t, typ, "w", nil, nil, "f", "initial")
+		plan := folderValue(t, typ, "w", "c", true, "f", "initial")
+		res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: prior, PlannedState: plan, Config: plan})
+		if err != nil || len(res.Diagnostics) == 0 {
+			t.Fatalf("descendant parent accepted: %v %v", res, err)
+		}
+		noRequest(t, m, "PATCH")
+	})
+	t.Run("parent must belong to destination workspace", func(t *testing.T) {
+		m := &workspaceFolderTransport{folder: true, exists: true, name: "initial", withParent: true}
+		srv, typ, kind := workspaceFolderSetup(t, m)
+		prior := folderValue(t, typ, "w", nil, nil, "f", "initial")
+		plan := folderValue(t, typ, "x", "p", true, "f", "initial")
+		res, err := srv.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: kind, PriorState: prior, PlannedState: plan, Config: plan})
+		if err != nil || len(res.Diagnostics) == 0 {
+			t.Fatalf("source parent accepted in destination: %v %v", res, err)
+		}
+		noRequest(t, m, "PATCH")
 	})
 }
