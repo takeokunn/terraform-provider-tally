@@ -75,8 +75,11 @@ type formResourceTestAPI struct {
 	readSettings          string
 	afterPatchSettings    string
 	badCreateStatus       bool
-	readFolder            string
-	otherName             bool
+
+	hidePasswordAfterPatch bool
+	setPasswordOnPatch     bool
+	readFolder             string
+	otherName              bool
 }
 
 func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -152,7 +155,7 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				break
 			}
 			value = map[string]any{"id": "form1", "workspaceId": "work1", "status": a.status, "name": a.name, "blocks": a.blocks, "settings": a.settings}
-			if a.hidePassword && a.settings != nil {
+			if (a.hidePassword || (a.hidePasswordAfterPatch && a.patchSeen)) && a.settings != nil {
 				settings := make(map[string]any, len(a.settings))
 				for key, item := range a.settings {
 					if key != "password" {
@@ -331,6 +334,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 			}
 			if a.changeLanguageOnPatch {
 				a.settings["language"] = "zh-CN"
+			}
+			if a.setPasswordOnPatch {
+				a.settings["password"] = "set-elsewhere"
 			}
 			if req.URL.Path == "/forms/form1" {
 				value = map[string]any{"id": "form1"}

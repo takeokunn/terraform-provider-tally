@@ -27,7 +27,7 @@ func TestResponseRedaction(t *testing.T) {
 func TestFormPasswordRedaction(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{`{"settings":{"password":null}}`, `"password":null`},
-		{`{"settings":{"password":"hidden-value"}}`, `"settings":{}`},
+		{`{"settings":{"password":"hidden-value"}}`, `"password":"********"`},
 		{`{"settings":{}}`, `"settings":{}`},
 	} {
 		out, err := redactResponse(GetForm, []byte(tc.input))

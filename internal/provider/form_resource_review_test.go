@@ -419,6 +419,55 @@ func formResourceTestCreateWithoutSettingsObject(t *testing.T) {
 	}
 }
 
+// A settings object without the password key confirms nothing about the password.
+func formResourceTestPasswordKeyAbsent(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		api := &formResourceTestAPI{hidePassword: true}
+		p := formResourceTestNew(t, api)
+		created := formResourceTestCreatePassword(t, p, "synthetic-secret")
+		var marked bool
+		if err := formResourceTestStateFields(t, p, created.NewState)["creation_unverified"].As(&marked); err != nil || !formResourceTestHasErrors(created.Diagnostics) || !marked {
+			t.Fatalf("unconfirmed password was accepted: %v %v", marked, err)
+		}
+	})
+	t.Run("update", func(t *testing.T) {
+		api := &formResourceTestAPI{}
+		p := formResourceTestNew(t, api)
+		p.apply("["+formResourceTestTitle+"]", "DRAFT")
+		api.settings = map[string]any{"password": nil}
+		password, first, second := "synthetic-secret", int64(1), int64(2)
+		written := formResourceTestApplyChange(t, p, formResourceTestChange{password: &password, version: &first})
+		if formResourceTestHasErrors(written.Diagnostics) {
+			t.Fatal("verified password write failed")
+		}
+		p.state, api.hidePassword = written.NewState, true
+		result := formResourceTestApplyChange(t, p, formResourceTestChange{password: &password, version: &second})
+		var version big.Float
+		if err := formResourceTestStateFields(t, p, result.NewState)["password_version"].As(&version); err != nil || !formResourceTestHasErrors(result.Diagnostics) || version.Cmp(big.NewFloat(1)) != 0 {
+			t.Fatalf("password_version advanced without the key: %v %v", &version, err)
+		}
+	})
+	for name, set := range map[string]func(*formResourceTestAPI){
+		"unmanaged_password_disappears": func(api *formResourceTestAPI) {
+			api.settings, api.hidePasswordAfterPatch = map[string]any{"password": "existing"}, true
+		},
+		"unmanaged_password_appears": func(api *formResourceTestAPI) {
+			api.settings, api.setPasswordOnPatch = map[string]any{"password": nil}, true
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &formResourceTestAPI{}
+			p := formResourceTestNew(t, api)
+			p.apply("["+formResourceTestTitle+"]", "DRAFT")
+			set(api)
+			result := formResourceTestApplyChange(t, p, formResourceTestChange{status: "PUBLISHED"})
+			if !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "password") || !formResourceTestHasErrors(result.Diagnostics) {
+				t.Fatalf("password change was not reported: %v", result.Diagnostics)
+			}
+		})
+	}
+}
+
 func formResourceTestUnverifiedCreate(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -445,18 +494,22 @@ func formResourceTestUnverifiedCreate(t *testing.T) {
 			if !strings.Contains(formResourceTestDiagnosticText(created.Diagnostics), "terraform state rm") {
 				t.Fatal("diagnostic lacks the recovery steps")
 			}
-			refreshed, err := p.server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_form", CurrentState: created.NewState, Private: created.Private})
-			if err != nil || formResourceTestHasErrors(refreshed.Diagnostics) {
-				t.Fatalf("refresh: %v %v", refreshed, err)
-			}
 			before := len(api.calls)
+			refreshed, err := p.server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "tally_form", CurrentState: created.NewState, Private: created.Private})
+			if err != nil || !strings.Contains(formResourceTestDiagnosticText(refreshed.Diagnostics), "is not read") {
+				t.Fatalf("unverified form was read: %v %v", refreshed, err)
+			}
+			updated, err := p.server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: created.NewState, PlannedState: created.NewState, Config: config})
+			if err != nil || !strings.Contains(formResourceTestDiagnosticText(updated.Diagnostics), "is not updated") {
+				t.Fatalf("unverified form was updated: %v %v", updated, err)
+			}
 			// Terraform does not pass the stored private state to the delete half of a replacement.
-			deleted, err := p.server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: refreshed.NewState, PlannedState: p.null(), Config: p.null()})
+			deleted, err := p.server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: created.NewState, PlannedState: p.null(), Config: p.null()})
 			if err != nil || !formResourceTestHasErrors(deleted.Diagnostics) || !p.hasID(deleted.NewState) || !api.exists {
 				t.Fatalf("unverified form was deleted: %v %v", deleted, err)
 			}
 			if len(api.calls) != before {
-				t.Fatalf("delete of an unverified form reached the API: %v", api.calls[before:])
+				t.Fatalf("an unverified form reached the API: %v", api.calls[before:])
 			}
 		})
 	}
@@ -508,6 +561,7 @@ func formResourceTestReviewSuite(t *testing.T) {
 			}
 		}
 	})
+	t.Run("password_key_absent", formResourceTestPasswordKeyAbsent)
 	t.Run("create_without_settings_object", formResourceTestCreateWithoutSettingsObject)
 	t.Run("unverified_create", formResourceTestUnverifiedCreate)
 	t.Run("patch_requested_settings_only", formResourceTestPatchRequestedSettingsOnly)

@@ -59,7 +59,7 @@ func (r *formResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 		"password_wo":         schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true, Description: "Form password. This value is not stored in state; change password_version to update it."},
 		"password_clear_wo":   schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Set to true with a changed password_version to clear the password."},
 		"password_version":    schema.Int64Attribute{Optional: true, Description: "Set an integer with a password. Change it with password_wo or the clear flag to update it, including when updating settings on a password-protected form."},
-		"creation_unverified": schema.BoolAttribute{Computed: true, Description: "True when a created form could not be verified. Terraform does not delete such a form. Recover with terraform state rm and terraform import."},
+		"creation_unverified": unverifiedAttribute(),
 	}}
 }
 func (r *formResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -354,10 +354,6 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		plan.WorkspaceID = old.WorkspaceID
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("workspace_id"), plan.WorkspaceID)...)
 	}
-	if hasPrior {
-		plan.Unverified = old.Unverified
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("creation_unverified"), plan.Unverified)...)
-	}
 	var writes []string
 	questionsUnknown := plan.Questions.IsUnknown()
 	if !questionsUnknown && !plan.Questions.IsNull() {
@@ -538,22 +534,23 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 	if result.WorkspaceID != m.WorkspaceID.ValueString() || result.Name == nil || (title != nil && *result.Name != *title) || result.Status != m.Status.ValueString() {
-		resp.Diagnostics.AddError("Unable to verify created form", "The create response does not match the request. "+formResourceRecovery)
+		resp.Diagnostics.AddError("Unable to verify created form", "The create response does not match the request. "+unverifiedRecovery)
 		return
 	}
 	created, err := r.fetch(ctx, result.ID)
 	if err != nil || created.WorkspaceID != m.WorkspaceID.ValueString() || created.Status != m.Status.ValueString() || (title != nil && *created.Name != *title) || !formResourceJSONEqual(string(created.Blocks), m.Blocks.ValueString()) || !formResourceSettingsMatch(m.Settings, created.Settings) {
-		resp.Diagnostics.AddError("Unable to verify created form", "The form could not be read back as configured. "+formResourceRecovery)
+		resp.Diagnostics.AddError("Unable to verify created form", "The form could not be read back as configured. "+unverifiedRecovery)
 		return
 	}
 	if passwordChange {
 		var settings map[string]json.RawMessage
 		if json.Unmarshal(created.Settings, &settings) != nil || settings == nil {
-			resp.Diagnostics.AddError("Unable to verify created form", "The response has no settings object, so the password cannot be verified. "+formResourceRecovery)
+			resp.Diagnostics.AddError("Unable to verify created form", "The response has no settings object, so the password cannot be verified. "+unverifiedRecovery)
 			return
 		}
-		if value, present := settings["password"]; present && strings.TrimSpace(string(value)) == "null" {
-			resp.Diagnostics.AddError("Unable to verify created form", "The password was not retained. "+formResourceRecovery)
+		// An absent key says nothing about the password, so it does not confirm one.
+		if value, present := settings["password"]; !present || strings.TrimSpace(string(value)) == "null" {
+			resp.Diagnostics.AddError("Unable to verify created form", "The password was not retained. "+unverifiedRecovery)
 			return
 		}
 	}
@@ -561,8 +558,6 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	m.Unverified = types.BoolNull()
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
-
-const formResourceRecovery = "Terraform will not delete this form. Check the ID in Terraform state against Tally, then run terraform state rm on this resource and terraform import with that ID. If the form does not exist, run terraform state rm only."
 
 func formResourceNotFound(err error) bool {
 	var e *tally.Error
@@ -590,6 +585,9 @@ func formResourceSnapshotMatches(f formResourceAPI, m formResourceModel) bool {
 		!m.Blocks.IsNull() && !m.Blocks.IsUnknown() && formResourceJSONEqual(string(f.Blocks), m.Blocks.ValueString())
 }
 func (r *formResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified form is not read") {
+		return
+	}
 	var m formResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
@@ -673,6 +671,9 @@ func (r *formResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *formResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified form is not deleted") {
+		return
+	}
 	var m formResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
@@ -680,12 +681,6 @@ func (r *formResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 	if !formResourceValidID(m.ID) {
 		resp.Diagnostics.AddError("Invalid form ID", "The form ID is missing or invalid.")
-		return
-	}
-	// The marker is a state value because Terraform does not pass stored private
-	// state to the delete half of a replacement.
-	if m.Unverified.ValueBool() {
-		resp.Diagnostics.AddError("Unverified form is not deleted", "This form was never verified after its creation. "+formResourceRecovery)
 		return
 	}
 	ctx, cancel := tally.OperationContext(ctx)

@@ -158,8 +158,9 @@ func redactResponse(op Operation, data []byte) ([]byte, error) {
 			if err := json.Unmarshal(raw, &settings); err != nil || settings == nil {
 				return nil, &Error{Kind: Malformed}
 			}
+			// The key stays, masked, so that callers can tell a set password from an absent key.
 			if value, ok := settings["password"]; ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-				delete(settings, "password")
+				settings["password"] = json.RawMessage(`"********"`)
 			}
 			var err error
 			value["settings"], err = json.Marshal(settings)

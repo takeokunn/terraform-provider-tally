@@ -52,6 +52,9 @@ func formResourcePatchBody(m, old formResourceModel, current formResourceAPI, se
 }
 
 func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	if refuseUnverified(ctx, req.State, &resp.Diagnostics, "Unverified form is not updated") {
+		return
+	}
 	var old, plan, config formResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &old)...)
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -329,7 +332,7 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		if password == nil && (!ok || strings.TrimSpace(string(value)) != "null") {
 			mismatch = true
 		}
-		if password != nil && ok && strings.TrimSpace(string(value)) == "null" {
+		if password != nil && (!ok || strings.TrimSpace(string(value)) == "null") {
 			mismatch = true
 		}
 	}

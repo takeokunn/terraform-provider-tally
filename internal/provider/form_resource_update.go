@@ -200,7 +200,7 @@ func formResourceUnmanagedChanges(before, after map[string]json.RawMessage, mana
 		if hasA == hasB && (!hasA || formResourceRawEqual(a, b)) {
 			continue
 		}
-		if wroteSettings || (key == "password" && !hasA && hasB) || (hasA && !hasB) || (hasA && hasB && strings.TrimSpace(string(b)) == "null" && strings.TrimSpace(string(a)) != "null") {
+		if wroteSettings || key == "password" || (hasA && !hasB) || (hasA && hasB && strings.TrimSpace(string(b)) == "null" && strings.TrimSpace(string(a)) != "null") {
 			errors = append(errors, key)
 			continue
 		}
