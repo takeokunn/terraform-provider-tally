@@ -320,6 +320,47 @@ func TestDataSources(t *testing.T) {
 	}
 }
 
+func TestDataSourceParentIdentity(t *testing.T) {
+	page := func(key, items, totalKey string) string {
+		return fmt.Sprintf(`{%q:%s,"page":1,"limit":50,"hasMore":false,%q:1}`, key, items, totalKey)
+	}
+	workspaces := []tftypes.Value{tftypes.NewValue(tftypes.String, "ws"), tftypes.NewValue(tftypes.String, "ws2")}
+	for _, tc := range []struct {
+		name    string
+		factory func() datasource.DataSource
+		inputs  map[string]any
+		body    func(parent string) string
+		parent  string
+	}{
+		{"organization_users", provider.NewOrganizationUsersDataSource, map[string]any{"organization_id": "org"}, func(p string) string { return `[{"id":"u","organizationId":"` + p + `"}]` }, "org"},
+		{"invites", provider.NewInvitesDataSource, map[string]any{"organization_id": "org"}, func(p string) string { return `[{"id":"i","organizationId":"` + p + `"}]` }, "org"},
+		{"forms", provider.NewFormsDataSource, map[string]any{"workspace_ids": workspaces}, func(p string) string { return page("items", `[{"id":"a","workspaceId":"`+p+`"}]`, "total") }, "ws2"},
+		{"forms", provider.NewFormsDataSource, map[string]any{"workspace_ids": workspaces, "page": int64(1)}, func(p string) string { return page("items", `[{"id":"a","workspaceId":"`+p+`"}]`, "total") }, "ws"},
+		{"webhooks", provider.NewWebhooksDataSource, map[string]any{"form_id": "form"}, func(p string) string { return page("webhooks", `[{"id":"w","formId":"`+p+`"}]`, "totalCount") }, "form"},
+		{"webhook_events", provider.NewWebhookEventsDataSource, map[string]any{"webhook_id": "w"}, func(p string) string {
+			return page("events", `[{"id":"e","webhookId":"`+p+`"}]`, "totalNumberOfEvents")
+		}, "w"},
+	} {
+		for _, parent := range []string{tc.parent, "other"} {
+			t.Run(tc.name+" "+parent, func(t *testing.T) {
+				server := testharness.Server(formDataSourceTransport(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body(parent))), Request: r}, nil
+				}), nil, []func() datasource.DataSource{tc.factory})
+				read := datasourceTestRead(t, server, "tally_"+tc.name, tc.inputs)
+				if parent != "other" {
+					if datasourceTestHasError(read.Diagnostics) {
+						t.Fatalf("matching parent rejected: %v", formResourceTestDiagnosticText(read.Diagnostics))
+					}
+					return
+				}
+				if !strings.Contains(formResourceTestDiagnosticText(read.Diagnostics), "Item parent ID does not match.") {
+					t.Fatalf("another parent accepted: %v", formResourceTestDiagnosticText(read.Diagnostics))
+				}
+			})
+		}
+	}
+}
+
 func datasourceTestHasError(diagnostics []*tfprotov6.Diagnostic) bool {
 	for _, diagnostic := range diagnostics {
 		if diagnostic.Severity == tfprotov6.DiagnosticSeverityError {

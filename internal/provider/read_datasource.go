@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -131,6 +132,25 @@ func (d *datasourceReader) Configure(_ context.Context, req datasource.Configure
 		return
 	}
 	d.client = client
+}
+
+// datasourceParents names the item field that identifies the parent and the values the request allows.
+func datasourceParents(request tally.Request) (string, []string) {
+	switch request.Operation {
+	case tally.ListOrganizationUsers, tally.ListInvites:
+		return "organizationId", []string{request.IDs["organizationId"]}
+	case tally.ListFolders:
+		return "workspaceId", []string{request.IDs["workspaceId"]}
+	case tally.ListForms:
+		return "workspaceId", request.Query["workspaceIds"]
+	case tally.ListSubmissions:
+		return "formId", []string{request.IDs["formId"]}
+	case tally.ListWebhooks:
+		return "formId", request.Query["formId"]
+	case tally.ListWebhookEvents:
+		return "webhookId", []string{request.IDs["webhookId"]}
+	}
+	return "", nil
 }
 
 // datasourcePageMatchesTotal assumes every earlier page was full.
@@ -351,17 +371,15 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 			return
 		}
 	}
-	if d.spec.op == tally.ListFolders || d.spec.op == tally.ListSubmissions {
-		var items []struct {
-			WorkspaceID string `json:"workspaceId"`
-			FormID      string `json:"formId"`
-		}
+	if key, parents := datasourceParents(request); len(parents) > 0 {
+		var items []map[string]json.RawMessage
 		if json.Unmarshal(result, &items) != nil || items == nil {
 			resp.Diagnostics.AddError("Invalid response", "Expected an item array.")
 			return
 		}
 		for _, item := range items {
-			if (d.spec.op == tally.ListFolders && item.WorkspaceID != "" && item.WorkspaceID != request.IDs["workspaceId"]) || (d.spec.op == tally.ListSubmissions && item.FormID != "" && item.FormID != request.IDs["formId"]) {
+			var parent string
+			if raw, present := item[key]; present && (json.Unmarshal(raw, &parent) != nil || (parent != "" && !slices.Contains(parents, parent))) {
 				resp.Diagnostics.AddError("Invalid response", "Item parent ID does not match.")
 				return
 			}
