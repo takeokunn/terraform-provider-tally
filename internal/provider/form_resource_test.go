@@ -1103,7 +1103,7 @@ func formResourceTestSettings(t *testing.T) {
 				delete(api.settings, tc.missingKey)
 			}
 			d := p.read()
-			if len(d) == 0 || strings.Contains(fmt.Sprint(d), "protected-value") || bytes.Contains(p.state.MsgPack, []byte("protected-value")) {
+			if len(d) == 0 || strings.Contains(formResourceTestDiagnosticText(d), "protected-value") || bytes.Contains(p.state.MsgPack, []byte("protected-value")) {
 				t.Fatal("unsafe or incomplete settings response was accepted")
 			}
 		})

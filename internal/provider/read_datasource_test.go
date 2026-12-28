@@ -84,6 +84,9 @@ func TestDataSources(t *testing.T) {
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(datasourceTestMark(t, tc.body))), Request: r}, nil
 			}), nil, []func() datasource.DataSource{tc.factory})
 			read := datasourceTestRead(t, server, "tally_"+tc.name, tc.inputs)
+			if (read.State != nil && bytes.Contains(read.State.MsgPack, []byte("marker-"))) || strings.Contains(formResourceTestDiagnosticText(read.Diagnostics), "marker-") {
+				t.Fatal("marker value leaked into state or diagnostics")
+			}
 			if len(read.Diagnostics) != 0 || calls != 1 {
 				t.Fatalf("diagnostics=%v calls=%d", read.Diagnostics, calls)
 			}
@@ -93,9 +96,6 @@ func TestDataSources(t *testing.T) {
 					t.Fatal(err)
 				}
 				datasourceTestSubmissionSchema(t, tc.name, schemas.DataSourceSchemas["tally_"+tc.name].ValueType())
-			}
-			if bytes.Contains(read.State.MsgPack, []byte("marker-")) || strings.Contains(fmt.Sprint(read.Diagnostics), "marker-") {
-				t.Fatal("marker value leaked into state or diagnostics")
 			}
 			if bytes.Contains(read.State.MsgPack, []byte("secret")) {
 				t.Fatal("unexpected data in state or diagnostics")
@@ -278,7 +278,7 @@ func TestDataSources(t *testing.T) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"visits":"marker-secret","unknown":"marker-secret"}`)), Request: r}, nil
 		}), nil, []func() datasource.DataSource{provider.NewAnalyticsMetricsDataSource})
 		read := datasourceTestRead(t, server, "tally_analytics_metrics", map[string]any{"form_id": "form", "period": "7d"})
-		if !datasourceTestHasError(read.Diagnostics) || strings.Contains(fmt.Sprint(read.Diagnostics), "marker-secret") {
+		if !datasourceTestHasError(read.Diagnostics) || strings.Contains(formResourceTestDiagnosticText(read.Diagnostics), "marker-secret") {
 			t.Fatal("invalid field leaked or was accepted")
 		}
 	})
