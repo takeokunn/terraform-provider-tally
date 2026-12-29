@@ -38,6 +38,8 @@ class MockAPI:
         self.requests.append((method, path))
         parts = path.strip("/").split("/")
         if path == "/users/me" and method == "GET":
+            if query:
+                return 400, {}
             return 200, {"id": "user1", "organizationId": "org1"}
         if path == "/organizations/org1/users" and method == "GET":
             return 200, []
@@ -125,6 +127,8 @@ class MockAPI:
                     return 200, {"id": "form1", "name": self.form["name"], "blocks": self.form["blocks"]}
                 if method == "PATCH":
                     self.form["blocks"] = body["blocks"]
+                    if self.form["status"] == "BLANK" and any(block["type"].startswith("INPUT_") for block in body["blocks"]):
+                        self.form["status"] = "DRAFT"
                     return 200, {}
             if len(parts) == 3 and parts[2] == "questions" and method == "GET":
                 return 200, {"questions": [{"id": "question1", "formId": "form1", "title": self.question}], "hasResponses": False}
@@ -149,11 +153,13 @@ class MockAPI:
                 items = [self.webhook] if self.webhook else []
                 return 200, self.page("webhooks", items, "totalCount")
             if method == "POST":
-                self.webhook = {"id": "hook1", "formId": body["formId"], "url": body["url"], "eventTypes": body["eventTypes"], "isEnabled": True, "externalSubscriber": body.get("externalSubscriber"), "httpHeaders": self.receive_webhook(body)}
+                self.webhook = {"id": "hook1", "formId": body["formId"], "url": body["url"], "eventTypes": body["eventTypes"], "isEnabled": True, "externalSubscriber": body.get("externalSubscriber"), "signingSecret": "********" if body.get("signingSecret") is not None else None, "httpHeaders": self.receive_webhook(body)}
                 return 201, {"id": "hook1"}
         if len(parts) == 2 and parts == ["webhooks", "hook1"] and self.webhook:
             if method == "PATCH":
                 self.webhook.update({key: body[key] for key in ("url", "eventTypes", "isEnabled")})
+                if "signingSecret" in body and body["signingSecret"] != "********":
+                    self.webhook["signingSecret"] = "********" if body["signingSecret"] is not None else None
                 if "httpHeaders" in body:
                     self.webhook["httpHeaders"] = self.receive_webhook(body)
                 else:
@@ -181,7 +187,8 @@ class MockAPI:
                 length = int(self.headers.get("Content-Length", "0"))
                 try:
                     body = json.loads(self.rfile.read(length)) if length else {}
-                    status, result = api.handle(self.command, parsed.path, parse_qs(parsed.query), body)
+                    query = parse_qs(parsed.query, keep_blank_values=parsed.path == "/users/me")
+                    status, result = api.handle(self.command, parsed.path, query, body)
                     if api.fault:
                         answer = api.fault(self.command, parsed.path, status, json.loads(json.dumps(result)))
                         if answer is None:

@@ -344,7 +344,7 @@ def seed_form(api):
 
 def data_sources(tf, work, api, url, binary):
     seed_form(api)
-    api.webhook = {"id": "hook1", "formId": "form1", "url": "https://example.invalid/hook", "eventTypes": ["FORM_RESPONSE"], "isEnabled": True, "httpHeaders": []}
+    api.webhook = {"id": "hook1", "formId": "form1", "url": "https://example.invalid/hook", "eventTypes": ["FORM_RESPONSE"], "isEnabled": True, "signingSecret": None, "httpHeaders": []}
     inputs = {"organization_users": 'organization_id = "org1"', "invites": 'organization_id = "org1"', "workspace": 'workspace_id = "work1"', "folders": 'workspace_id = "work1"', "form": 'id = "form1"', "form_blocks": 'form_id = "form1"', "form_questions": 'form_id = "form1"', "submissions": 'form_id = "form1"', "submission": 'form_id = "form1"\n  submission_id = "submission1"', "webhook_events": 'webhook_id = "hook1"'}
     for name in DATA_SOURCES:
         if name.startswith("analytics_"):
