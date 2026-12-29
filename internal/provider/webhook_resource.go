@@ -39,13 +39,14 @@ type webhookResourceModel struct {
 }
 
 type webhookResourceRemote struct {
-	ID         string          `json:"id"`
-	FormID     string          `json:"formId"`
-	URL        string          `json:"url"`
-	Events     []string        `json:"eventTypes"`
-	Enabled    *bool           `json:"isEnabled"`
-	Subscriber *string         `json:"externalSubscriber"`
-	Headers    json.RawMessage `json:"httpHeaders"`
+	ID            string          `json:"id"`
+	FormID        string          `json:"formId"`
+	URL           string          `json:"url"`
+	Events        []string        `json:"eventTypes"`
+	Enabled       *bool           `json:"isEnabled"`
+	Subscriber    *string         `json:"externalSubscriber"`
+	Headers       json.RawMessage `json:"httpHeaders"`
+	SigningSecret json.RawMessage `json:"signingSecret"`
 	// subscriberMissing distinguishes an absent externalSubscriber key from null.
 	subscriberMissing bool
 }
@@ -434,6 +435,53 @@ func webhookResourceMatches(m webhookResourceModel, item *webhookResourceRemote)
 	return !m.Subscriber.IsNull() && !m.Subscriber.IsUnknown() && *item.Subscriber == m.Subscriber.ValueString()
 }
 
+func webhookResourceSecretsMatch(body map[string]any, prior, observed *webhookResourceRemote) bool {
+	if requested, ok := body["signingSecret"]; ok {
+		expected := `"********"`
+		if requested == nil {
+			expected = "null"
+		} else if requested == "********" && prior != nil {
+			expected = string(prior.SigningSecret)
+		}
+		if (expected != "null" && expected != `"********"`) || string(observed.SigningSecret) != expected {
+			return false
+		}
+	}
+	if requested, ok := body["httpHeaders"]; ok {
+		var expected []struct {
+			Name string `json:"name"`
+		}
+		encoded, err := json.Marshal(requested)
+		if err != nil || json.Unmarshal(encoded, &expected) != nil {
+			return false
+		}
+		if len(observed.Headers) == 0 {
+			return false
+		}
+		var actual []struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(observed.Headers, &actual) != nil || len(actual) != len(expected) {
+			return false
+		}
+		seen := make(map[string]bool, len(expected))
+		for _, h := range expected {
+			seen[strings.ToLower(h.Name)] = true
+		}
+		for _, h := range actual {
+			key := strings.ToLower(h.Name)
+			if !seen[key] {
+				return false
+			}
+			delete(seen, key)
+		}
+		if len(seen) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
@@ -471,6 +519,9 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 	m.ID = types.StringValue(result.ID)
+	secretVersion, headersVersion := m.SecretVersion, m.HeadersVersion
+	m.SecretVersion = types.Int64Null()
+	m.HeadersVersion = types.Int64Null()
 	m.Secret = types.StringNull()
 	m.SecretClear = types.BoolNull()
 	m.Headers = types.MapNull(types.StringType)
@@ -481,11 +532,12 @@ func (r *webhookResource) Create(ctx context.Context, req resource.CreateRequest
 	if err == nil {
 		resp.Diagnostics.Append(webhookResourceRecordSubscriber(ctx, resp.Private, item)...)
 	}
-	if err != nil || !webhookResourceMatches(m, item) {
+	if err != nil || !webhookResourceMatches(m, item) || !webhookResourceSecretsMatch(body, nil, item) {
 		resp.Diagnostics.AddError("Unable to verify webhook creation", "The webhook ID is retained. "+unverifiedRecovery)
 		return
 	}
 	m.Unverified = types.BoolNull()
+	m.SecretVersion, m.HeadersVersion = secretVersion, headersVersion
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 func (r *webhookResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -548,6 +600,7 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 	if err == nil {
 		item, err = r.lookup(ctx, prior)
 	}
+	before := item
 	if err == nil {
 		err = webhookResourceSecrets(ctx, body, m, &prior, item)
 	}
@@ -562,7 +615,7 @@ func (r *webhookResource) Update(ctx context.Context, req resource.UpdateRequest
 	if err == nil {
 		resp.Diagnostics.Append(webhookResourceRecordSubscriber(ctx, resp.Private, item)...)
 	}
-	if err != nil || !webhookResourceMatches(m, item) {
+	if err != nil || !webhookResourceMatches(m, item) || !webhookResourceSecretsMatch(body, before, item) {
 		resp.Diagnostics.AddError("Unable to verify webhook update", "The service response does not confirm the planned configuration. Check the webhook before applying again.")
 		return
 	}

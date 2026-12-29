@@ -193,7 +193,7 @@ func TestSpecWebhookSubscriberMissingAfterWrite(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			url, writes := "https://example.invalid/hook", 0
 			srv := testharness.Server(formDataSourceTransport(func(r *http.Request) (*http.Response, error) {
-				status, body := 200, `{"webhooks":[{"id":"h","formId":"form","url":"`+url+`","eventTypes":["FORM_RESPONSE"],"isEnabled":true,"httpHeaders":[]}],"page":1,"limit":50,"totalCount":1,"hasMore":false}`
+				status, body := 200, `{"webhooks":[{"id":"h","formId":"form","url":"`+url+`","eventTypes":["FORM_RESPONSE"],"isEnabled":true,"signingSecret":null,"httpHeaders":[]}],"page":1,"limit":50,"totalCount":1,"hasMore":false}`
 				if r.Method != http.MethodGet {
 					writes++
 					var sent struct {

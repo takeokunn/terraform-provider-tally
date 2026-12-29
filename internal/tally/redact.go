@@ -41,6 +41,7 @@ type webhookMetadata struct {
 	HTTPHeaders        []struct {
 		Name string `json:"name"`
 	} `json:"httpHeaders"`
+	SigningSecret     json.RawMessage `json:"signingSecret,omitempty"`
 	headersPresent    bool
 	subscriberPresent bool
 }
@@ -56,6 +57,9 @@ func (w *webhookMetadata) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*w = webhookMetadata(value)
+	if string(w.SigningSecret) != `"********"` && string(w.SigningSecret) != "null" {
+		w.SigningSecret = nil
+	}
 	_, w.headersPresent = fields["httpHeaders"]
 	_, w.subscriberPresent = fields["externalSubscriber"]
 	return nil

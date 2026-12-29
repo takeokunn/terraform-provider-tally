@@ -63,7 +63,8 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if !formResourceValidID(old.ID) || config.Blocks.IsUnknown() || plan.WorkspaceID.IsUnknown() || plan.Status.IsUnknown() || plan.Settings.IsUnknown() {
+	statusMayChange := plan.Status.IsUnknown() && config.Status.IsNull() && old.Status.ValueString() == "BLANK" && !config.Blocks.IsNull()
+	if !formResourceValidID(old.ID) || config.Blocks.IsUnknown() || plan.WorkspaceID.IsUnknown() || (plan.Status.IsUnknown() && !statusMayChange) || plan.Settings.IsUnknown() {
 		resp.Diagnostics.AddError("Invalid form update", "The form ID and configured update values must be known.")
 		return
 	}
@@ -94,7 +95,11 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("Invalid form update", "blocks_json must be known before apply.")
 		return
 	}
-	_, title, err := formResourceBody(plan)
+	validated := plan
+	if statusMayChange {
+		validated.Status = old.Status
+	}
+	validatedBody, title, err := formResourceBody(validated)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid form", err.Error())
 		return
@@ -103,7 +108,13 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		title = nil
 	}
 	blocksChanged := blocksConfigured && formResourceChanged(old.Blocks, plan.Blocks)
-	statusChanged := !old.Status.Equal(plan.Status)
+	if blocksChanged {
+		if err := formResourceActionTargets(validatedBody["blocks"].([]any)); err != nil {
+			resp.Diagnostics.AddError("Invalid form", err.Error())
+			return
+		}
+	}
+	statusChanged := !statusMayChange && !old.Status.Equal(plan.Status)
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	current, err := r.fetch(ctx, old.ID.ValueString())
@@ -197,7 +208,11 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("Verify update failed", "A managed value is missing from the observed form. Refresh before retrying.")
 		return
 	}
-	mismatch := len(badUnmanaged) > 0 || observed.Status != plan.Status.ValueString() || (blocksConfigured && !formResourceJSONEqual(string(observed.Blocks), plan.Blocks.ValueString())) || (title != nil && *observed.Name != *title) || !formResourceSettingsMatch(plan.Settings, observed.Settings)
+	statusMismatch := observed.Status != plan.Status.ValueString()
+	if statusMayChange {
+		statusMismatch = observed.Status != "BLANK" && (!blocksChanged || observed.Status != "DRAFT")
+	}
+	mismatch := len(badUnmanaged) > 0 || statusMismatch || (blocksConfigured && !formResourceJSONEqual(string(observed.Blocks), plan.Blocks.ValueString())) || (title != nil && *observed.Name != *title) || !formResourceSettingsMatch(plan.Settings, observed.Settings)
 	if passwordChange {
 		value, ok := afterSettings["password"]
 		if afterSettings == nil {
@@ -227,6 +242,9 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		plan.Blocks = projected.Blocks
 	}
 	plan.Name = projected.Name
+	if statusMayChange {
+		plan.Status = projected.Status
+	}
 	plan.ID = old.ID
 	plan.Password = types.StringNull()
 	plan.PasswordClear = types.BoolNull()

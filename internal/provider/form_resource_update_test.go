@@ -18,6 +18,7 @@ type formResourceTestChange struct {
 	status        string
 	omitBlocks    bool
 	omitWorkspace bool
+	omitStatus    bool
 	password      *string
 	clear         bool
 	version       *int64
@@ -59,7 +60,7 @@ func formResourceTestPlanChange(t *testing.T, p *formResourceTestProtocol, chang
 	if change.status != "" {
 		config["status"] = tftypes.NewValue(tftypes.String, change.status)
 		proposed["status"] = config["status"]
-	} else {
+	} else if !change.omitStatus {
 		config["status"] = old["status"]
 	}
 	if change.settings != nil {

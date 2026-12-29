@@ -315,7 +315,16 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 	f, _, err = folderResourceRead(ctx, r.client, dst, id)
+	if err != nil && src != dst {
+		if original, _, originalErr := folderResourceRead(ctx, r.client, src, id); originalErr == nil {
+			f, err = original, nil
+		}
+	}
 	if err != nil || !folderResourceMatches(m, f) {
+		if err == nil {
+			folderResourceSet(&m, f)
+			resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+		}
 		resp.Diagnostics.AddError("Unable to verify updated folder", workspaceResourceError(err))
 		return
 	}

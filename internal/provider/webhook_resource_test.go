@@ -37,6 +37,8 @@ type webhookResourceTransport struct {
 	forbidAfterPost         bool
 	forbidAfterPatch        bool
 	mismatchAfterWrite      bool
+	ignoreSecretResult      bool
+	ignoreHeadersResult     bool
 	faultMethod             string
 	faultStatus             int
 	attempts                map[string]int
@@ -80,6 +82,13 @@ func (m *webhookResourceTransport) RoundTrip(req *http.Request) (*http.Response,
 			}
 			if m.exists {
 				item := map[string]any{"id": "hook1", "formId": "form1", "url": m.url, "eventTypes": []string{"FORM_RESPONSE"}, "isEnabled": m.enabled}
+				item["signingSecret"] = nil
+				if m.secret != "" {
+					item["signingSecret"] = "********"
+				}
+				if m.ignoreSecretResult && (m.posts > 0 || m.patches > 0) {
+					item["signingSecret"] = nil
+				}
 				if m.subscriber != nil {
 					item["externalSubscriber"] = *m.subscriber
 				}
@@ -93,6 +102,9 @@ func (m *webhookResourceTransport) RoundTrip(req *http.Request) (*http.Response,
 					headers := []map[string]string{}
 					for name := range m.headers {
 						headers = append(headers, map[string]string{"name": name, "value": "********"})
+					}
+					if m.ignoreHeadersResult && (m.posts > 0 || m.patches > 0) {
+						headers = nil
 					}
 					if m.nullHeaders {
 						item["httpHeaders"] = nil

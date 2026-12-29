@@ -17,6 +17,8 @@ resource "tally_webhook" "example" {
 
 New webhooks must be enabled. The URL is stored in state and must not contain credentials. Deleting the last webhook also removes the form webhook integration. Change the corresponding version when changing or clearing write-only secrets or headers.
 
+If a webhook is deleted outside Terraform, refresh and destroy report an error. Remove the stale resource from state with `terraform state rm` after verifying that the webhook is absent.
+
 ## Attributes
 
 | Name | Type | Mode |

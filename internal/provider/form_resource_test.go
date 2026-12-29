@@ -202,6 +202,15 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				if json.Unmarshal(b, &a.blocks) != nil {
 					return nil, fmt.Errorf("invalid blocks")
 				}
+				if a.status == "BLANK" {
+					for _, value := range a.blocks {
+						block, _ := value.(map[string]any)
+						typ, _ := block["type"].(string)
+						if strings.HasPrefix(typ, "INPUT_") {
+							a.status = "DRAFT"
+						}
+					}
+				}
 			}
 			if b, ok := body["status"]; ok {
 				if json.Unmarshal(b, &a.status) != nil {

@@ -340,6 +340,9 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	if config.Status.IsNull() {
 		if hasPrior {
 			plan.Status = old.Status
+			if old.Status.ValueString() == "BLANK" && !config.Blocks.IsNull() && formResourceChanged(old.Blocks, plan.Blocks) {
+				plan.Status = types.StringUnknown()
+			}
 		} else {
 			plan.Status = types.StringValue("DRAFT")
 		}
@@ -434,7 +437,9 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 }
 func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var m formResourceModel
+	var configuredBlocks formResourceJSONValue
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &m)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("blocks_json"), &configuredBlocks)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("password_wo"), &m.Password)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("password_clear_wo"), &m.PasswordClear)...)
 	if resp.Diagnostics.HasError() {
@@ -444,6 +449,12 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid form", err.Error())
 		return
+	}
+	if !configuredBlocks.IsNull() {
+		if err := formResourceActionTargets(body["blocks"].([]any)); err != nil {
+			resp.Diagnostics.AddError("Invalid form", err.Error())
+			return
+		}
 	}
 	passwordChange, password, err := formResourcePasswordAction(m, nil)
 	if err != nil {
