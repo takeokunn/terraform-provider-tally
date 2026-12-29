@@ -58,7 +58,7 @@ func NewFormsDataSource() datasource.DataSource {
 	return datasourceNew("forms", tally.ListForms, nil, map[string]string{"page": "page", "limit": "limit", "workspace_ids": "workspaceIds"}, true, "items")
 }
 func NewFormBlocksDataSource() datasource.DataSource {
-	return datasourceNew("form_blocks", tally.GetBlocks, map[string]string{"form_id": "formId"}, nil, false, "")
+	return datasourceNew("form_blocks", tally.GetForm, map[string]string{"form_id": "formId"}, nil, false, "")
 }
 func NewFormQuestionsDataSource() datasource.DataSource {
 	return datasourceNew("form_questions", tally.ListQuestions, map[string]string{"form_id": "formId"}, nil, false, "")
@@ -96,7 +96,7 @@ func (d *datasourceReader) Metadata(_ context.Context, req datasource.MetadataRe
 }
 func (d *datasourceReader) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	attributes := map[string]schema.Attribute{}
-	for name, field := range datasourceOutputFields(d.spec.op) {
+	for name, field := range datasourceOutputFields(d.spec) {
 		attributes[name] = datasourceAttribute(field)
 	}
 	if d.spec.paginated && d.spec.op != tally.ListSubmissions {
@@ -319,7 +319,7 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 			return
 		}
 	}
-	if d.spec.op == tally.GetBlocks {
+	if d.spec.name == "form_blocks" {
 		var object struct {
 			ID     string            `json:"id"`
 			Blocks []json.RawMessage `json:"blocks"`
@@ -429,7 +429,7 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 		resp.Diagnostics.AddError("Invalid response", "Unable to decode metadata.")
 		return
 	}
-	for name, field := range datasourceOutputFields(d.spec.op) {
+	for name, field := range datasourceOutputFields(d.spec) {
 		var raw any
 		switch field.key {
 		case "$":

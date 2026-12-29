@@ -4,6 +4,7 @@ This provider manages Tally through its public API. Terraform 1.11 or later is r
 Use an API key whose Tally API version is 2025-02-01 or later. The provider does not send a `tally-version` header.
 Set `TALLY_API_KEY` in the environment before running Terraform.
 This version does not manage question titles. Read questions with the `tally_form_questions` data source.
+The `tally_form_blocks` data source reads blocks from the form endpoint; the returned version is unspecified when unpublished drafts exist.
 
 ```hcl
 terraform {

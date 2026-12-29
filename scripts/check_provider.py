@@ -40,7 +40,7 @@ OPERATIONS = {
     "GET /forms/{formId}/submissions", "GET /forms/{formId}/submissions/{submissionId}", "GET /forms/{formId}/analytics/metrics", "GET /forms/{formId}/analytics/visits", "GET /forms/{formId}/analytics/submissions", "GET /forms/{formId}/analytics/dimensions", "GET /forms/{formId}/analytics/drop-off",
     "GET /webhooks", "POST /webhooks", "PATCH /webhooks/{webhookId}", "DELETE /webhooks/{webhookId}", "GET /webhooks/{webhookId}/events",
 }
-CLIENT_ONLY_OPERATIONS = {"PATCH /forms/{formId}/questions/{questionId}"}
+CLIENT_ONLY_OPERATIONS = {"PATCH /forms/{formId}/questions/{questionId}", "GET /forms/{formId}/blocks"}
 
 
 def require(condition, message):

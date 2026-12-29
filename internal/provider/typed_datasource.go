@@ -67,8 +67,11 @@ var datasourceSubmissionFields = datasourceMerge(datasourceFields("string", "id"
 var datasourceWebhookFields = datasourceMerge(datasourceFields("string", "id", "id", "form_id", "formId", "url", "url", "created_at", "createdAt", "updated_at", "updatedAt", "last_synced_at", "lastSyncedAt"), datasourceFields("bool", "is_enabled", "isEnabled"), map[string]datasourceField{"event_types": {key: "eventTypes", kind: "strings"}})
 var datasourceEventFields = datasourceMerge(datasourceFields("string", "id", "id", "webhook_id", "webhookId", "created_at", "createdAt", "event_type", "eventType", "delivery_status", "deliveryStatus"), datasourceFields("number", "status_code", "statusCode"))
 
-func datasourceOutputFields(op tally.Operation) map[string]datasourceField {
-	switch op {
+func datasourceOutputFields(spec datasourceSpec) map[string]datasourceField {
+	if spec.name == "form_blocks" {
+		return map[string]datasourceField{"name": {key: "name", kind: "string"}, "blocks": {key: "blocks", kind: "jsons"}}
+	}
+	switch spec.op {
 	case tally.GetMe:
 		return map[string]datasourceField{"user": datasourceObject("$", "object", datasourceUserFields)}
 	case tally.ListOrganizationUsers:
@@ -83,8 +86,6 @@ func datasourceOutputFields(op tally.Operation) map[string]datasourceField {
 		return map[string]datasourceField{"folders": datasourceObject("$", "objects", datasourceFolderFields)}
 	case tally.ListForms:
 		return map[string]datasourceField{"forms": datasourceObject("$", "objects", datasourceFormFields)}
-	case tally.GetBlocks:
-		return map[string]datasourceField{"name": {key: "name", kind: "string"}, "blocks": {key: "blocks", kind: "jsons"}}
 	case tally.ListQuestions:
 		return map[string]datasourceField{"questions": datasourceObject("questions", "objects", datasourceFormQuestionFields), "has_responses": {key: "hasResponses", kind: "bool"}}
 	case tally.ListSubmissions:

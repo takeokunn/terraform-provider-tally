@@ -2,6 +2,8 @@
 
 Read Tally form blocks information.
 
+This data source reads the blocks returned by the form endpoint. When a published form has unpublished draft changes, the API does not specify which version of the blocks is returned.
+
 ## Example
 
 This example uses input variables supplied by the calling configuration.
