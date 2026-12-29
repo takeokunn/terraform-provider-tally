@@ -59,7 +59,7 @@ func TestSpecFormPayloadFieldReferences(t *testing.T) {
 	p.delete()
 	wrongGroup := specBlocks(specHidden, specCalc, specLogic("66666666-6666-4666-8666-666666666666", specCalculate))
 	created := formResourceTestNew(t, &formResourceTestAPI{})
-	if plan := created.plan(wrongGroup, "DRAFT", nil, nil); !formResourceTestHasErrors(plan.Diagnostics) {
+	if plan := created.plan(wrongGroup, "DRAFT", nil); !formResourceTestHasErrors(plan.Diagnostics) {
 		t.Fatal("a hidden field with another block's group was accepted")
 	}
 }
@@ -78,7 +78,7 @@ func TestSpecFormActionTargets(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			blocks := specBlocks(specBlockLogic(action))
 			created := formResourceTestNew(t, &formResourceTestAPI{})
-			if plan := created.plan(blocks, "DRAFT", nil, nil); !formResourceTestHasErrors(plan.Diagnostics) {
+			if plan := created.plan(blocks, "DRAFT", nil); !formResourceTestHasErrors(plan.Diagnostics) {
 				t.Fatal("a missing target was accepted")
 			}
 			// An existing form with a stale target stays readable, plannable without change, and removable.
@@ -86,7 +86,7 @@ func TestSpecFormActionTargets(t *testing.T) {
 			if d := p.read(); formResourceTestHasErrors(d) {
 				t.Fatalf("read: %v", formResourceTestDiagnosticText(d))
 			}
-			if plan := p.plan(blocks, "DRAFT", nil, nil); formResourceTestHasErrors(plan.Diagnostics) {
+			if plan := p.plan(blocks, "DRAFT", nil); formResourceTestHasErrors(plan.Diagnostics) {
 				t.Fatalf("plan: %v", formResourceTestDiagnosticText(plan.Diagnostics))
 			}
 			p.delete()
@@ -102,7 +102,7 @@ func TestSpecFormActionTargets(t *testing.T) {
 		`"type":"JUMP_TO_PAGE","payload":{"jumpToPage":2}`,
 	} {
 		valid := specBlocks(pageBreak, specBlockLogic(action))
-		if plan := formResourceTestNew(t, &formResourceTestAPI{}).plan(valid, "DRAFT", nil, nil); formResourceTestHasErrors(plan.Diagnostics) {
+		if plan := formResourceTestNew(t, &formResourceTestAPI{}).plan(valid, "DRAFT", nil); formResourceTestHasErrors(plan.Diagnostics) {
 			t.Fatalf("plan %s: %v", action, formResourceTestDiagnosticText(plan.Diagnostics))
 		}
 	}
@@ -118,7 +118,7 @@ func TestSpecFormLogicUpdateReference(t *testing.T) {
 		{"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", false},
 	} {
 		blocks := specBlocks(strings.Replace(specBlockLogic(action), `"updateUuid":null`, `"updateUuid":"`+tc.reference+`"`, 1))
-		plan := formResourceTestNew(t, &formResourceTestAPI{}).plan(blocks, "DRAFT", nil, nil)
+		plan := formResourceTestNew(t, &formResourceTestAPI{}).plan(blocks, "DRAFT", nil)
 		if formResourceTestHasErrors(plan.Diagnostics) == tc.accepted {
 			t.Fatalf("updateUuid %s: %v", tc.reference, formResourceTestDiagnosticText(plan.Diagnostics))
 		}

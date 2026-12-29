@@ -134,70 +134,45 @@ func formResourceTestPasswordReview(t *testing.T) {
 	})
 }
 
-func formResourceTestTitleFailureBeforePublish(t *testing.T) {
-	for _, fault := range []string{"reject", "lost-response", "wrong-id", "wrong-form"} {
-		t.Run(fault, func(t *testing.T) {
-			api := &formResourceTestAPI{}
-			p := formResourceTestNew(t, api)
-			p.apply("["+formResourceTestTitle+"]", "DRAFT")
-			api.questions = map[string]string{"q1": "Old", "q2": "Old"}
-			switch fault {
-			case "reject":
-				api.failQuestionAt = 1
-			case "lost-response", "wrong-id":
-				api.fault = fault
-			case "wrong-form":
-				api.wrongQuestionForm = true
-			}
-			before := len(api.calls)
-			result := formResourceTestApplyChange(t, p, formResourceTestChange{questions: map[string]string{"q1": "New", "q2": "New"}, status: "PUBLISHED", omitBlocks: true})
-			if !formResourceTestHasErrors(result.Diagnostics) {
-				t.Fatal("question failure succeeded")
-			}
-			writes := []string{}
-			for _, call := range api.calls[before:] {
-				if strings.HasPrefix(call, "PATCH ") {
-					writes = append(writes, call)
-				}
-			}
-			if len(writes) != 1 || writes[0] != "PATCH /forms/form1/questions/q1" {
-				t.Fatalf("unexpected writes: %v", writes)
-			}
-			if api.status != "DRAFT" {
-				t.Fatal("failure published the form")
-			}
-			fields := formResourceTestStateFields(t, p, result.NewState)
-			if !fields["question_titles"].IsNull() || !fields["settings_json"].IsNull() {
-				t.Fatal("failure recorded planned settings or questions")
-			}
-			var status, blocks string
-			if fields["status"].As(&status) != nil || fields["blocks_json"].As(&blocks) != nil || status != "DRAFT" || !formResourceTestSameJSON(blocks, "["+formResourceTestTitle+"]") {
-				t.Fatal("failure altered status or blocks in state")
-			}
-		})
+func formResourceTestRejectedUpdateState(t *testing.T) {
+	api := &formResourceTestAPI{}
+	p := formResourceTestNew(t, api)
+	p.apply("["+formResourceTestTitle+"]", "DRAFT")
+	api.settings = map[string]any{"password": nil, "isClosed": false}
+	api.failMethod, api.failStatus, api.failures = "PATCH", 500, 1
+	target := `{"isClosed":true}`
+	result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, status: "PUBLISHED", omitBlocks: true})
+	if !formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("rejected update succeeded")
+	}
+	fields := formResourceTestStateFields(t, p, result.NewState)
+	if !fields["settings_json"].IsNull() {
+		t.Fatal("failure recorded planned settings")
+	}
+	var status, blocks string
+	if fields["status"].As(&status) != nil || fields["blocks_json"].As(&blocks) != nil || status != "DRAFT" || !formResourceTestSameJSON(blocks, "["+formResourceTestTitle+"]") {
+		t.Fatal("failure altered status or blocks in state")
 	}
 }
 
 func formResourceTestReviewDrift(t *testing.T) {
-	for _, drift := range []string{"settings", "questions"} {
+	for _, drift := range []string{"settings"} {
 		t.Run(drift, func(t *testing.T) {
 			api := &formResourceTestAPI{}
 			p := formResourceTestNew(t, api)
 			p.apply("["+formResourceTestTitle+"]", "DRAFT")
 			api.settings = map[string]any{"password": nil, "isClosed": false}
-			api.questions = map[string]string{"q1": "Old"}
+
 			old := `{"isClosed":false}`
 			target := `{"isClosed":true}`
-			if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &old, questions: map[string]string{"q1": "Old"}, omitBlocks: true}); formResourceTestHasErrors(result.Diagnostics) {
+			if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &old, omitBlocks: true}); formResourceTestHasErrors(result.Diagnostics) {
 				t.Fatal("management start failed")
 			}
 			if drift == "settings" {
 				api.settings["isClosed"] = true
-			} else {
-				api.questions["q1"] = "External"
 			}
 			before := len(api.calls)
-			result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, questions: map[string]string{"q1": "New"}, omitBlocks: true})
+			result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, omitBlocks: true})
 			if !formResourceTestHasErrors(result.Diagnostics) {
 				t.Fatal("external change was accepted")
 			}
@@ -211,44 +186,19 @@ func formResourceTestReviewDrift(t *testing.T) {
 }
 
 func formResourceTestReviewObservedState(t *testing.T) {
-	t.Run("blocks_before_form_patch", func(t *testing.T) {
-		api := &formResourceTestAPI{questionMode: "blocks"}
-		p := formResourceTestNew(t, api)
-		p.apply("["+formResourceTestTitle+"]", "DRAFT")
-		api.questions = map[string]string{"q1": "Old"}
-		before := len(api.calls)
-		result := formResourceTestApplyChange(t, p, formResourceTestChange{questions: map[string]string{"q1": "New"}, status: "PUBLISHED"})
-		if !formResourceTestHasErrors(result.Diagnostics) {
-			t.Fatal("question side effect on configured blocks succeeded")
-		}
-		for _, call := range api.calls[before:] {
-			if call == "PATCH /forms/form1" {
-				t.Fatal("form patch followed incompatible blocks")
-			}
-		}
-		fields := formResourceTestStateFields(t, p, result.NewState)
-		var blocks, status string
-		if fields["blocks_json"].As(&blocks) != nil || !strings.Contains(blocks, "New") || fields["status"].As(&status) != nil || status != "DRAFT" {
-			t.Fatal("observed blocks or status missing from state")
-		}
-		p.state = result.NewState
-		if formResourceTestQuestionState(t, p)["q1"] != "New" {
-			t.Fatal("observed question missing from state")
-		}
-	})
 	t.Run("mismatch_state", func(t *testing.T) {
 		api := &formResourceTestAPI{}
 		p := formResourceTestNew(t, api)
 		p.apply("["+formResourceTestTitle+"]", "DRAFT")
 		api.settings = map[string]any{"password": nil, "isClosed": false}
-		api.questions = map[string]string{"q1": "Old"}
+
 		old := `{"isClosed":false}`
 		target := `{"isClosed":true}`
-		if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &old, questions: map[string]string{"q1": "Old"}, omitBlocks: true}); formResourceTestHasErrors(result.Diagnostics) {
+		if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &old, omitBlocks: true}); formResourceTestHasErrors(result.Diagnostics) {
 			t.Fatal("management start failed")
 		}
 		api.settingsMode = "ignore"
-		result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, questions: map[string]string{"q1": "New"}, status: "PUBLISHED", omitBlocks: true})
+		result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, status: "PUBLISHED", omitBlocks: true})
 		if !formResourceTestHasErrors(result.Diagnostics) {
 			t.Fatal("ignored settings update succeeded")
 		}
@@ -257,40 +207,26 @@ func formResourceTestReviewObservedState(t *testing.T) {
 		if fields["settings_json"].As(&settings) != nil || !formResourceTestSameJSON(settings, old) || fields["blocks_json"].As(&blocks) != nil || !formResourceTestSameJSON(blocks, "["+formResourceTestTitle+"]") || fields["status"].As(&status) != nil || status != "PUBLISHED" {
 			t.Fatal("state contains unobserved settings, blocks, or status")
 		}
-		p.state = result.NewState
-		if formResourceTestQuestionState(t, p)["q1"] != "New" {
-			t.Fatal("state does not contain observed question")
-		}
 	})
 }
 
 func formResourceTestUnmanagedDiagnostics(t *testing.T) {
-	for _, stage := range []string{"before_form", "after_form"} {
+	for _, stage := range []string{"after_form"} {
 		t.Run(stage, func(t *testing.T) {
 			api := &formResourceTestAPI{}
 			p := formResourceTestNew(t, api)
 			p.apply("["+formResourceTestTitle+"]", "DRAFT")
 			api.settings = map[string]any{"password": nil, "language": "pt-BR", "isClosed": false}
-			api.questions = map[string]string{"q1": "Old"}
+
 			target := `{"isClosed":true}`
 			change := formResourceTestChange{settings: &target}
-			if stage == "before_form" {
-				api.questionMode = "drop-language"
-				change.questions = map[string]string{"q1": "New"}
-				change.omitBlocks = true
-			} else {
-				api.changeLanguageOnPatch = true
-			}
+			api.changeLanguageOnPatch = true
 			result := formResourceTestApplyChange(t, p, change)
 			text := formResourceTestDiagnosticText(result.Diagnostics)
 			if !formResourceTestHasErrors(result.Diagnostics) || !strings.Contains(text, "language") || strings.Contains(text, "pt-BR") || strings.Contains(text, "zh-CN") {
 				t.Fatal("unmanaged diagnostic did not identify only the key")
 			}
-			if stage == "before_form" {
-				if _, present := api.settings["language"]; present {
-					t.Fatal("language was not removed")
-				}
-			} else if api.settings["language"] != "zh-CN" {
+			if api.settings["language"] != "zh-CN" {
 				t.Fatal("language was not changed")
 			}
 		})
@@ -309,41 +245,6 @@ func formResourceTestInvalidPasswordValues(t *testing.T) {
 				t.Fatal("invalid password planned")
 			}
 		})
-	}
-}
-
-func formResourceTestNullQuestionTitle(t *testing.T) {
-	api := &formResourceTestAPI{}
-	p := formResourceTestNew(t, api)
-	p.apply("["+formResourceTestTitle+"]", "DRAFT")
-	api.questions = map[string]string{"q1": "Old"}
-	plan, config := formResourceTestPlanChange(t, p, formResourceTestChange{questions: map[string]string{"q1": "Old"}, omitBlocks: true})
-	if formResourceTestHasErrors(plan.Diagnostics) {
-		t.Fatal("baseline plan failed")
-	}
-	nullTitle := func(input *tfprotov6.DynamicValue) *tfprotov6.DynamicValue {
-		value, err := input.Unmarshal(p.typ)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]tftypes.Value
-		if err := value.As(&fields); err != nil {
-			t.Fatal(err)
-		}
-		fields["question_titles"] = tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{"q1": tftypes.NewValue(tftypes.String, nil)})
-		output, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, fields))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &output
-	}
-	before := len(api.calls)
-	result, err := p.server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, ProposedNewState: nullTitle(plan.PlannedState), Config: nullTitle(config)})
-	if err != nil || !formResourceTestHasErrors(result.Diagnostics) {
-		t.Fatal("null question title was accepted")
-	}
-	if len(api.calls) != before {
-		t.Fatal("null question title reached the API")
 	}
 }
 
@@ -385,18 +286,18 @@ func formResourceTestPatchRequestedSettingsOnly(t *testing.T) {
 	p := formResourceTestNew(t, api)
 	p.apply("["+formResourceTestTitle+"]", "DRAFT")
 	api.settings = map[string]any{"password": nil, "isClosed": false, "language": "fr"}
-	api.questions = map[string]string{"q1": "Old"}
+
 	initial := `{"isClosed":false}`
-	if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &initial, questions: map[string]string{"q1": "Old"}}); formResourceTestHasErrors(result.Diagnostics) {
+	if result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &initial}); formResourceTestHasErrors(result.Diagnostics) {
 		t.Fatal("management start failed")
 	}
 	target := `{"isClosed":true}`
-	result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target, questions: map[string]string{"q1": "New"}})
-	if formResourceTestHasErrors(result.Diagnostics) || api.questions["q1"] != "New" {
-		t.Fatal("settings and question update failed")
+	result := formResourceTestApplyChange(t, p, formResourceTestChange{settings: &target})
+	if formResourceTestHasErrors(result.Diagnostics) {
+		t.Fatal("settings update failed")
 	}
 	if len(api.lastSettings) != 1 || api.lastSettings["isClosed"] != true {
-		t.Fatalf("patch after a question update carried settings = %v", api.lastSettings)
+		t.Fatalf("patch carried settings = %v", api.lastSettings)
 	}
 }
 
@@ -566,11 +467,10 @@ func formResourceTestReviewSuite(t *testing.T) {
 	t.Run("unverified_create", formResourceTestUnverifiedCreate)
 	t.Run("patch_requested_settings_only", formResourceTestPatchRequestedSettingsOnly)
 	t.Run("password", formResourceTestPasswordReview)
-	t.Run("title_failure", formResourceTestTitleFailureBeforePublish)
+	t.Run("rejected_update_state", formResourceTestRejectedUpdateState)
 	t.Run("drift", formResourceTestReviewDrift)
 	t.Run("observed_state", formResourceTestReviewObservedState)
 	t.Run("unmanaged_diagnostics", formResourceTestUnmanagedDiagnostics)
 	t.Run("invalid_password", formResourceTestInvalidPasswordValues)
-	t.Run("null_question_title", formResourceTestNullQuestionTitle)
 	t.Run("replacement_null_password", formResourceTestReplacementWithNullPassword)
 }

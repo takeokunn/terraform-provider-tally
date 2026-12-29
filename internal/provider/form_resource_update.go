@@ -1,65 +1,13 @@
 package provider
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/takeokunn/terraform-provider-tally/internal/tally"
 )
-
-type formResourceQuestion struct {
-	ID        string  `json:"id"`
-	FormID    *string `json:"formId"`
-	Title     *string `json:"title"`
-	IsDeleted bool    `json:"isDeleted"`
-}
-
-func formResourceQuestionTitles(value types.Map) (map[string]string, error) {
-	result := map[string]string{}
-	if value.IsNull() {
-		return result, nil
-	}
-	if value.IsUnknown() {
-		return nil, errors.New("question_titles must be known")
-	}
-	for id, raw := range value.Elements() {
-		v, ok := raw.(types.String)
-		if !formResourceIdentifier.MatchString(id) || !ok || v.IsNull() || v.IsUnknown() {
-			return nil, errors.New("question IDs and titles must be valid and known")
-		}
-		result[id] = v.ValueString()
-	}
-	return result, nil
-}
-
-func (r *formResource) questions(ctx context.Context, id string) (map[string]formResourceQuestion, error) {
-	var result struct {
-		Questions json.RawMessage `json:"questions"`
-	}
-	if err := r.client.Do(ctx, tally.Request{Operation: tally.ListQuestions, IDs: map[string]string{"formId": id}}, &result); err != nil {
-		return nil, err
-	}
-	var list []formResourceQuestion
-	if json.Unmarshal(result.Questions, &list) != nil || list == nil {
-		return nil, errors.New("question response is incomplete")
-	}
-	questions := make(map[string]formResourceQuestion, len(list))
-	for _, item := range list {
-		if !formResourceIdentifier.MatchString(item.ID) || (item.FormID != nil && *item.FormID != id) {
-			return nil, errors.New("question response has an invalid identity")
-		}
-		if _, exists := questions[item.ID]; exists {
-			return nil, errors.New("question response contains duplicate IDs")
-		}
-		questions[item.ID] = item
-	}
-	return questions, nil
-}
 
 func formResourceSettingsMap(value formResourceJSONValue) (map[string]json.RawMessage, error) {
 	if value.IsNull() {
@@ -114,17 +62,6 @@ func formResourceProjectSettings(target formResourceJSONValue, remote map[string
 		return target, err
 	}
 	return formResourceJSON(string(encoded)), nil
-}
-
-func formResourceChangedQuestionIDs(old, target map[string]string) []string {
-	var ids []string
-	for id, value := range target {
-		if prior, ok := old[id]; !ok || prior != value {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-	return ids
 }
 
 func formResourcePasswordAction(m formResourceModel, old *formResourceModel) (bool, any, error) {
@@ -211,25 +148,7 @@ func formResourceUnmanagedChanges(before, after map[string]json.RawMessage, mana
 	return errors, warnings
 }
 
-func formResourceQuestionProjection(target map[string]string, remote map[string]formResourceQuestion) (map[string]string, []string, error) {
-	result := map[string]string{}
-	var missing []string
-	for id := range target {
-		question, ok := remote[id]
-		if !ok || question.IsDeleted {
-			missing = append(missing, id)
-			continue
-		}
-		if question.Title == nil {
-			return nil, nil, fmt.Errorf("managed question %s has no title", id)
-		}
-		result[id] = *question.Title
-	}
-	sort.Strings(missing)
-	return result, missing, nil
-}
-
-func formResourceObserved(ctx context.Context, model formResourceModel, form formResourceAPI, questions map[string]formResourceQuestion, target map[string]string) (formResourceModel, []string, error) {
+func formResourceObserved(model formResourceModel, form formResourceAPI) (formResourceModel, error) {
 	model.ID = types.StringValue(form.ID)
 	model.WorkspaceID = types.StringValue(form.WorkspaceID)
 	model.Name = types.StringValue(*form.Name)
@@ -240,32 +159,20 @@ func formResourceObserved(ctx context.Context, model formResourceModel, form for
 	if !model.Settings.IsNull() {
 		managed, err := formResourceSettingsMap(model.Settings)
 		if err != nil {
-			return model, nil, err
+			return model, err
 		}
 		if len(managed) > 0 {
 			settings, err := formResourceRemoteSettings(form.Settings)
 			if err != nil {
-				return model, nil, err
+				return model, err
 			}
 			model.Settings, err = formResourceProjectSettings(model.Settings, settings)
 			if err != nil {
-				return model, nil, err
+				return model, err
 			}
 		}
 	}
-	if !model.Questions.IsNull() {
-		projected, missing, err := formResourceQuestionProjection(target, questions)
-		if err != nil {
-			return model, nil, err
-		}
-		value, diagnostics := types.MapValueFrom(ctx, types.StringType, projected)
-		if diagnostics.HasError() {
-			return model, nil, errors.New("question state cannot be encoded")
-		}
-		model.Questions = value
-		return model, missing, nil
-	}
-	return model, nil, nil
+	return model, nil
 }
 
 func formResourceManagedSettingsMatch(prior, target, observed map[string]json.RawMessage) bool {

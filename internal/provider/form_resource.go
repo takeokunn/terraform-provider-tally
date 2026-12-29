@@ -25,7 +25,6 @@ type formResourceModel struct {
 	Name            types.String          `tfsdk:"name"`
 	Blocks          formResourceJSONValue `tfsdk:"blocks_json"`
 	Settings        formResourceJSONValue `tfsdk:"settings_json"`
-	Questions       types.Map             `tfsdk:"question_titles"`
 	Password        types.String          `tfsdk:"password_wo"`
 	PasswordClear   types.Bool            `tfsdk:"password_clear_wo"`
 	PasswordVersion types.Int64           `tfsdk:"password_version"`
@@ -55,7 +54,6 @@ func (r *formResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 		"status":              schema.StringAttribute{Optional: true, Computed: true},
 		"blocks_json":         schema.StringAttribute{Optional: true, Computed: true, CustomType: formResourceJSONType{}},
 		"settings_json":       schema.StringAttribute{Optional: true, CustomType: formResourceJSONType{}, Description: "Managed settings as JSON. Removing a key stops managing it. An update sends only the listed keys and reports an error if other settings disappear. For a form with a password, change password_version and provide password_wo when updating settings. If a managed key disappears from the API, remove it from configuration and apply with -refresh=false. Changes made outside Terraform between read and update may be overwritten."},
-		"question_titles":     schema.MapAttribute{Optional: true, ElementType: types.StringType},
 		"password_wo":         schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true, Description: "Form password. This value is not stored in state; change password_version to update it."},
 		"password_clear_wo":   schema.BoolAttribute{Optional: true, WriteOnly: true, Description: "Set to true with a changed password_version to clear the password."},
 		"password_version":    schema.Int64Attribute{Optional: true, Description: "Set an integer with a password. Change it with password_wo or the clear flag to update it, including when updating settings on a password-protected form."},
@@ -297,9 +295,6 @@ func formResourceBody(m formResourceModel) (map[string]any, *string, error) {
 	}
 	return body, title, nil
 }
-func formResourceQuestionsEmpty(v types.Map) bool {
-	return v.IsNull() || (!v.IsUnknown() && len(v.Elements()) == 0)
-}
 func formResourceSettingsMatch(want formResourceJSONValue, actual json.RawMessage) bool {
 	if want.IsNull() {
 		return true
@@ -354,45 +349,12 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		plan.WorkspaceID = old.WorkspaceID
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("workspace_id"), plan.WorkspaceID)...)
 	}
-	var writes []string
-	questionsUnknown := plan.Questions.IsUnknown()
-	if !questionsUnknown && !plan.Questions.IsNull() {
-		for _, value := range plan.Questions.Elements() {
-			if value.IsUnknown() {
-				questionsUnknown = true
-				break
-			}
-		}
-	}
-	if !questionsUnknown {
-		target, err := formResourceQuestionTitles(plan.Questions)
-		if err != nil {
-			resp.Diagnostics.AddError("Invalid question titles", err.Error())
-			return
-		}
-		if hasPrior {
-			prior, err := formResourceQuestionTitles(old.Questions)
-			if err != nil {
-				resp.Diagnostics.AddError("Invalid question titles", err.Error())
-				return
-			}
-			writes = formResourceChangedQuestionIDs(prior, target)
-		}
-	}
 	if hasPrior && config.Blocks.IsNull() {
-		if len(writes) > 0 || questionsUnknown {
-			plan.Blocks = formResourceJSONValue{StringValue: types.StringUnknown()}
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("blocks_json"), plan.Blocks)...)
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("name"), types.StringUnknown())...)
-		} else if plan.Blocks.IsUnknown() && plan.Status.Equal(old.Status) && !formResourceChanged(old.Settings, plan.Settings) && plan.PasswordVersion.Equal(old.PasswordVersion) {
+		if plan.Blocks.IsUnknown() && plan.Status.Equal(old.Status) && !formResourceChanged(old.Settings, plan.Settings) && plan.PasswordVersion.Equal(old.PasswordVersion) {
 			plan.Blocks = old.Blocks
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("blocks_json"), plan.Blocks)...)
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("name"), old.Name)...)
 		}
-	}
-	if hasPrior && !config.Blocks.IsNull() && !config.Blocks.IsUnknown() && !plan.Blocks.IsUnknown() && len(writes) > 0 && formResourceChanged(old.Blocks, plan.Blocks) {
-		resp.Diagnostics.AddError("Separate block and question changes", "Temporarily remove added or changed IDs from question_titles, apply the blocks, and restore the IDs in the next apply.")
-		return
 	}
 	if !plan.PasswordVersion.IsUnknown() && !config.Password.IsUnknown() && !config.PasswordClear.IsUnknown() {
 		password := plan
@@ -432,9 +394,6 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		}
 	}
 	if !hasPrior {
-		if !plan.Questions.IsUnknown() && !formResourceQuestionsEmpty(plan.Questions) {
-			resp.Diagnostics.AddError("Question update unavailable", "Remove question_titles from the configuration before creating the form.")
-		}
 		return
 	}
 	if !old.ID.IsNull() && !old.ID.IsUnknown() {
@@ -502,10 +461,6 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 			resp.Diagnostics.AddError("Invalid form", "The settings do not satisfy the Tally API schema.")
 			return
 		}
-	}
-	if !formResourceQuestionsEmpty(m.Questions) {
-		resp.Diagnostics.AddError("Question update unavailable", "Remove question_titles from the configuration before creating the form.")
-		return
 	}
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
@@ -641,32 +596,6 @@ func (r *formResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 			return
 		}
 		m.Settings = formResourceJSON(string(b))
-	}
-	target, err := formResourceQuestionTitles(m.Questions)
-	if err != nil {
-		resp.Diagnostics.AddError("Read questions failed", err.Error())
-		return
-	}
-	if len(target) > 0 {
-		questions, err := r.questions(ctx, m.ID.ValueString())
-		if err != nil {
-			resp.Diagnostics.AddError("Read questions failed", err.Error())
-			return
-		}
-		projected, missing, err := formResourceQuestionProjection(target, questions)
-		if err != nil {
-			resp.Diagnostics.AddError("Read questions failed", err.Error())
-			return
-		}
-		value, diagnostics := types.MapValueFrom(ctx, types.StringType, projected)
-		resp.Diagnostics.Append(diagnostics...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		m.Questions = value
-		if len(missing) > 0 {
-			resp.Diagnostics.AddWarning("Questions no longer available", "The following question IDs were removed from state: "+strings.Join(missing, ", "))
-		}
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }

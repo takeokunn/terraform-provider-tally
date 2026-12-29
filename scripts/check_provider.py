@@ -40,6 +40,7 @@ OPERATIONS = {
     "GET /forms/{formId}/submissions", "GET /forms/{formId}/submissions/{submissionId}", "GET /forms/{formId}/analytics/metrics", "GET /forms/{formId}/analytics/visits", "GET /forms/{formId}/analytics/submissions", "GET /forms/{formId}/analytics/dimensions", "GET /forms/{formId}/analytics/drop-off",
     "GET /webhooks", "POST /webhooks", "PATCH /webhooks/{webhookId}", "DELETE /webhooks/{webhookId}", "GET /webhooks/{webhookId}/events",
 }
+CLIENT_ONLY_OPERATIONS = {"PATCH /forms/{formId}/questions/{questionId}"}
 
 
 def require(condition, message):
@@ -68,6 +69,7 @@ def check_tests(env):
     require(not any(event.get("Action") in ("skip", "fail") for event in events), "Go tests skipped or failed")
     passed = {event.get("Test") for event in events if event.get("Action") == "pass"}
     require({"TestTransport", "TestWorkspaceFolder", "TestForm", "TestWebhook", "TestInvite", "TestDataSources", "TestFormDataSource"} <= passed, "required Go tests did not run")
+    require("TestTransport/operation_table" in passed, "client operation table test did not run")
     result = run(["go", "test", "-count=1", "-json", "-tags=tallytest", "-run=^TestTestAPIRequiresLoopback$", "."], ROOT, env)
     events = [json.loads(line) for line in result.stdout.splitlines()]
     require(any(e.get("Test") == "TestTestAPIRequiresLoopback" and e.get("Action") == "pass" for e in events), "test transport check did not run")
@@ -325,13 +327,11 @@ def ephemeral_variable(name):
     return f'variable "{name}" {{\n  type = string\n  ephemeral = true\n}}\n'
 
 
-def form_config(status="DRAFT", extra_block=False, question=False, password=False):
+def form_config(status="DRAFT", extra_block=False, password=False):
     blocks = [{"uuid": "11111111-1111-4111-8111-111111111111", "type": "FORM_TITLE", "groupUuid": "11111111-1111-4111-8111-111111111111", "groupType": "FORM_TITLE", "payload": {"title": "Example"}}]
     if extra_block:
         blocks.append({"uuid": "22222222-2222-4222-8222-222222222222", "type": "TEXT", "groupUuid": "22222222-2222-4222-8222-222222222222", "groupType": "TEXT", "payload": {"html": "Hello"}})
     content = 'resource "tally_form" "example" {\n  workspace_id = "work1"\n  status = ' + json.dumps(status) + '\n  blocks_json = jsonencode(' + json.dumps(blocks) + ')\n'
-    if question:
-        content += '  question_titles = { question1 = "Changed" }\n'
     if password:
         content += '  password_wo = var.form_password\n  password_version = 1\n'
         return ephemeral_variable("form_password") + content + '}\n'
@@ -892,7 +892,7 @@ def run_cli(tf, work, binary):
         lifecycle(tf, work, api, url, binary, "workspace", workspace("Before"), [workspace("After")], "ws1", [("name", lambda: api.workspace.update(name="Drifted"))])
         folder = lambda name: f'resource "tally_folder" "example" {{\n  workspace_id = "work1"\n  name = "{name}"\n  allow_children_move = true\n}}\n'
         lifecycle(tf, work, api, url, binary, "folder", folder("Before"), [folder("After")], "work1/folder1", [("name", lambda: api.folder.update(name="Drifted"))])
-        lifecycle(tf, work, api, url, binary, "form", form_config(), [form_config("PUBLISHED"), form_config("PUBLISHED", True), form_config("PUBLISHED", True, True), form_config("PUBLISHED", True, True, True)], "form1")
+        lifecycle(tf, work, api, url, binary, "form", form_config(), [form_config("PUBLISHED"), form_config("PUBLISHED", True), form_config("PUBLISHED", True, True)], "form1")
         unverified_form(tf, work, api, url, binary)
         seed_form(api)
         secrets ='  signing_secret_wo = var.signing_secret\n  signing_secret_version = 1\n  headers_wo = { "X-Tally-Check" = var.header_value }\n  headers_version = 1\n'
@@ -906,7 +906,8 @@ def run_cli(tf, work, binary):
         unsent = [variable for variable, value in WRITE_ONLY.items() if value not in api.received]
         require(not unsent, f"write-only values never reached the API: {unsent}")
         observed = {normalized(method, path) for method, path in api.requests}
-        require(observed == OPERATIONS, f"operation table differs: missing={sorted(OPERATIONS - observed)}, unexpected={sorted(observed - OPERATIONS)}")
+        expected = OPERATIONS - CLIENT_ONLY_OPERATIONS
+        require(observed == expected, f"operation table differs: missing={sorted(expected - observed)}, unexpected={sorted(observed - expected)}")
     finally:
         api.stop()
 

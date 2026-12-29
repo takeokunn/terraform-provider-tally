@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -64,7 +63,7 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if !formResourceValidID(old.ID) || config.Blocks.IsUnknown() || plan.WorkspaceID.IsUnknown() || plan.Status.IsUnknown() || plan.Settings.IsUnknown() || plan.Questions.IsUnknown() {
+	if !formResourceValidID(old.ID) || config.Blocks.IsUnknown() || plan.WorkspaceID.IsUnknown() || plan.Status.IsUnknown() || plan.Settings.IsUnknown() {
 		resp.Diagnostics.AddError("Invalid form update", "The form ID and configured update values must be known.")
 		return
 	}
@@ -75,16 +74,6 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	passwordChange, password, err := formResourcePasswordAction(plan, &old)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid password arguments", err.Error())
-		return
-	}
-	priorQuestions, err := formResourceQuestionTitles(old.Questions)
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid question titles", err.Error())
-		return
-	}
-	targetQuestions, err := formResourceQuestionTitles(plan.Questions)
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid question titles", err.Error())
 		return
 	}
 	priorSettings, err := formResourceSettingsMap(old.Settings)
@@ -115,11 +104,6 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	blocksChanged := blocksConfigured && formResourceChanged(old.Blocks, plan.Blocks)
 	statusChanged := !old.Status.Equal(plan.Status)
-	questionChanges := formResourceChangedQuestionIDs(priorQuestions, targetQuestions)
-	if blocksChanged && len(questionChanges) > 0 {
-		resp.Diagnostics.AddError("Separate block and question changes", "Temporarily remove added or changed IDs from question_titles, apply the blocks, and restore the IDs in the next apply.")
-		return
-	}
 	ctx, cancel := tally.OperationContext(ctx)
 	defer cancel()
 	current, err := r.fetch(ctx, old.ID.ValueString())
@@ -147,25 +131,6 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("Settings changed since refresh", "Refresh and review settings before applying.")
 		return
 	}
-	var remoteQuestions map[string]formResourceQuestion
-	if len(targetQuestions) > 0 {
-		remoteQuestions, err = r.questions(ctx, old.ID.ValueString())
-		if err != nil {
-			resp.Diagnostics.AddError("Read questions failed", err.Error())
-			return
-		}
-		for id := range targetQuestions {
-			q, ok := remoteQuestions[id]
-			if !ok || q.IsDeleted || q.Title == nil {
-				resp.Diagnostics.AddError("Question unavailable", "A managed question is missing, deleted, or has no title.")
-				return
-			}
-			if previous, ok := priorQuestions[id]; ok && *q.Title != previous {
-				resp.Diagnostics.AddError("Question changed since refresh", "Refresh and review question titles before applying.")
-				return
-			}
-		}
-	}
 	settingsChanged := formResourceSettingsChanged(targetSettings, beforeSettings)
 	writeSettings := settingsChanged || passwordChange
 	nameChanged := title != nil && *title != old.Name.ValueString()
@@ -177,66 +142,6 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		if err != nil {
 			resp.Diagnostics.AddError("Unsafe form update", err.Error())
 			return
-		}
-	}
-	var titleWrites []string
-	for id, target := range targetQuestions {
-		if q := remoteQuestions[id]; q.Title != nil && *q.Title != target {
-			titleWrites = append(titleWrites, id)
-		}
-	}
-	sort.Strings(titleWrites)
-	for _, id := range titleWrites {
-		var response formResourceQuestion
-		err := r.client.Do(ctx, tally.Request{Operation: tally.UpdateQuestion, IDs: map[string]string{"formId": old.ID.ValueString(), "questionId": id}, Body: map[string]any{"title": targetQuestions[id]}}, &response)
-		if err != nil || response.ID != id || (response.FormID != nil && *response.FormID != old.ID.ValueString()) {
-			resp.Diagnostics.AddError("Update question failed", "Inspect the form and refresh before retrying.")
-			return
-		}
-	}
-	if len(titleWrites) > 0 && writeForm {
-		current, err = r.fetch(ctx, old.ID.ValueString())
-		if err != nil {
-			resp.Diagnostics.AddError("Read form failed", err.Error())
-			return
-		}
-		if blocksConfigured && !formResourceJSONEqual(string(current.Blocks), plan.Blocks.ValueString()) {
-			questions, qerr := r.questions(ctx, old.ID.ValueString())
-			if qerr != nil {
-				resp.Diagnostics.AddError("Read questions failed", qerr.Error())
-				return
-			}
-			observed, _, oerr := formResourceObserved(ctx, plan, current, questions, targetQuestions)
-			if oerr == nil {
-				observed.PasswordVersion = old.PasswordVersion
-				resp.Diagnostics.Append(resp.State.Set(ctx, &observed)...)
-			}
-			resp.Diagnostics.AddError("Blocks changed after question update", "Align blocks_json with the observed state before applying again.")
-			return
-		}
-		var refreshedSettings map[string]json.RawMessage
-		if len(current.Settings) > 0 && string(current.Settings) != "null" {
-			refreshedSettings, err = formResourceRemoteSettings(current.Settings)
-			if err != nil {
-				resp.Diagnostics.AddError("Read settings failed", err.Error())
-				return
-			}
-		}
-		bad, warnings := formResourceUnmanagedChanges(beforeSettings, refreshedSettings, targetSettings, false)
-		if len(bad) > 0 {
-			resp.Diagnostics.AddError("Unmanaged settings changed", "The following settings changed: "+strings.Join(bad, ", ")+". Refresh and review the form before applying again.")
-			return
-		}
-		if len(warnings) > 0 {
-			resp.Diagnostics.AddWarning("Unmanaged settings changed", "The following settings changed: "+strings.Join(warnings, ", "))
-		}
-		beforeSettings = refreshedSettings
-		if writeSettings {
-			op, body, err = formResourcePatchBody(plan, old, current, targetSettings, writeSettings, passwordChange, password, blocksChanged, statusChanged, title)
-			if err != nil {
-				resp.Diagnostics.AddError("Unsafe form update", err.Error())
-				return
-			}
 		}
 	}
 	if writeForm {
@@ -271,20 +176,13 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		}
 	}
 	observed := current
-	afterQuestions := remoteQuestions
-	if len(titleWrites) > 0 || writeForm {
+	if writeForm {
 		observed, err = r.fetch(ctx, old.ID.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Read form failed", "Refresh the form before retrying.")
 			return
 		}
-		if len(targetQuestions) > 0 {
-			afterQuestions, err = r.questions(ctx, old.ID.ValueString())
-			if err != nil {
-				resp.Diagnostics.AddError("Read questions failed", "Refresh the form before retrying.")
-				return
-			}
-		}
+
 	}
 	var afterSettings map[string]json.RawMessage
 	if len(observed.Settings) > 0 && string(observed.Settings) != "null" {
@@ -305,7 +203,7 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if len(warnings) > 0 {
 		resp.Diagnostics.AddWarning("Unmanaged settings changed", "The following settings changed: "+strings.Join(warnings, ", "))
 	}
-	projected, missing, err := formResourceObserved(ctx, plan, observed, afterQuestions, targetQuestions)
+	projected, err := formResourceObserved(plan, observed)
 	if err != nil {
 		if len(badUnmanaged) > 0 {
 			resp.Diagnostics.AddError("Unmanaged settings changed", "The following settings changed: "+strings.Join(badUnmanaged, ", ")+".")
@@ -313,16 +211,7 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("Verify update failed", "A managed value is missing from the observed form. Refresh before retrying.")
 		return
 	}
-	if len(missing) > 0 {
-		resp.Diagnostics.AddWarning("Questions no longer available", "The following question IDs were removed from state: "+strings.Join(missing, ", "))
-	}
-	mismatch := len(badUnmanaged) > 0 || observed.Status != plan.Status.ValueString() || (blocksConfigured && !formResourceJSONEqual(string(observed.Blocks), plan.Blocks.ValueString())) || (title != nil && *observed.Name != *title) || !formResourceSettingsMatch(plan.Settings, observed.Settings) || len(missing) > 0
-	for id, wanted := range targetQuestions {
-		q, ok := afterQuestions[id]
-		if !ok || q.IsDeleted || q.Title == nil || *q.Title != wanted {
-			mismatch = true
-		}
-	}
+	mismatch := len(badUnmanaged) > 0 || observed.Status != plan.Status.ValueString() || (blocksConfigured && !formResourceJSONEqual(string(observed.Blocks), plan.Blocks.ValueString())) || (title != nil && *observed.Name != *title) || !formResourceSettingsMatch(plan.Settings, observed.Settings)
 	if passwordChange {
 		value, ok := afterSettings["password"]
 		if afterSettings == nil {

@@ -1,6 +1,6 @@
 # tally_form resource
 
-Manage a Tally form.
+Manage a Tally form. This version does not manage question titles. Read questions with the `tally_form_questions` data source.
 
 ## Example
 
@@ -39,7 +39,6 @@ If the result of a creation is unknown, list your forms with the `tally_forms` d
 | `status` | string | optional, computed |
 | `blocks_json` | string | optional, computed |
 | `settings_json` | string | optional |
-| `question_titles` | map(string) | optional |
 | `password_wo` | string | optional, write-only |
 | `password_clear_wo` | bool | optional, write-only |
 | `password_version` | number | optional |
