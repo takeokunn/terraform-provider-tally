@@ -13,7 +13,9 @@ resource "tally_folder" "example" {
 }
 ```
 
-A move requires `allow_children_move = true` if descendant folders or any forms in the workspace may be affected. Form membership in a folder cannot be verified. With the flag set, apply still reports the descendant folder count and the workspace form count as a warning. The flag is read at apply time and is not stored in state. Moving a parent folder to another workspace also moves its descendants; a refresh then reports the new `workspace_id` for each of them. If a folder was deleted externally, use `terraform state rm` for its stale state entry before reconciling.
+A move requires `allow_children_move = true` if the folder has descendant folders or the source workspace contains forms. Form membership in a folder cannot be verified. With the flag set, apply still reports the descendant folder count and the workspace form count as a warning. The flag is read at apply time and is not stored in state. Moving a parent folder to another workspace also moves its descendants; a refresh then reports the new `workspace_id` for each of them. If a folder was deleted externally, use `terraform state rm` for its stale state entry before reconciling.
+
+The provider refuses to delete a folder if it has a child folder or if its workspace contains any forms. Because form membership in a folder cannot be verified, forms elsewhere in the same workspace also prevent deletion. The provider also refuses deletion if it cannot verify the folder or list the forms.
 
 ## Attributes
 
