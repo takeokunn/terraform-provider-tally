@@ -146,33 +146,19 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	if writeForm {
 		var response struct {
-			ID   string `json:"id"`
-			UUID string `json:"uuid"`
+			ID string `json:"id"`
 		}
-		if err := r.client.Do(ctx, tally.Request{Operation: op, IDs: map[string]string{"formId": old.ID.ValueString()}, Body: body}, &response); err != nil {
+		var output any
+		if op == tally.UpdateForm {
+			output = &response
+		}
+		if err := r.client.Do(ctx, tally.Request{Operation: op, IDs: map[string]string{"formId": old.ID.ValueString()}, Body: body}, output); err != nil {
 			resp.Diagnostics.AddError("Update form failed", "Inspect the form and refresh before retrying.")
 			return
 		}
 		if op == tally.UpdateForm && response.ID != old.ID.ValueString() {
 			resp.Diagnostics.AddError("Update form failed", "The response has a different form ID. Refresh before retrying.")
 			return
-		}
-		if op == tally.UpdateBlocks {
-			var requested []struct {
-				UUID string `json:"uuid"`
-			}
-			_ = json.Unmarshal([]byte(plan.Blocks.ValueString()), &requested)
-			found := false
-			for _, b := range requested {
-				if b.UUID == response.UUID {
-					found = true
-					break
-				}
-			}
-			if !found {
-				resp.Diagnostics.AddError("Update form failed", "The response has an unexpected block ID. Refresh before retrying.")
-				return
-			}
 		}
 	}
 	observed := current

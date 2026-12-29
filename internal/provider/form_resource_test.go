@@ -46,6 +46,7 @@ type formResourceTestAPI struct {
 	failures              int
 	alterCreate           bool
 	ignoreBlocks          bool
+	emptyBlocksResponse   bool
 	wrongUpdateID         bool
 	settingsMode          string
 	nullMode              string
@@ -257,7 +258,7 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 					value = map[string]any{"id": "other"}
 				}
 			} else {
-				value = a.blocks[0]
+				value = map[string]any{}
 			}
 			if a.badUpdate {
 				value = map[string]any{}
@@ -285,6 +286,9 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 		return nil, fmt.Errorf("injected lost response")
 	}
 	b, _ := json.Marshal(value)
+	if req.Method == "PATCH" && req.URL.Path == "/forms/form1/blocks" && a.emptyBlocksResponse {
+		b = nil
+	}
 	if status == 204 {
 		b = nil
 	}
@@ -1185,6 +1189,21 @@ func formResourceTestPreflightFailures(t *testing.T) {
 func formResourceTestPostWriteVerification(t *testing.T) {
 	blocks := "[" + formResourceTestTitle + "," + formResourceTestText + "]"
 	reordered := "[" + formResourceTestText + "," + formResourceTestTitle + "]"
+	for _, empty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("update-blocks-empty-%t", empty), func(t *testing.T) {
+			api := &formResourceTestAPI{emptyBlocksResponse: empty}
+			p := formResourceTestNew(t, api)
+			p.apply(blocks, "DRAFT")
+			before := len(api.calls)
+			p.apply(reordered, "DRAFT")
+			if !formResourceTestSameJSON(p.field("blocks_json"), reordered) {
+				t.Fatal("updated blocks were not recorded")
+			}
+			if !reflect.DeepEqual(api.calls[before:], []string{"GET /forms/form1", "PATCH /forms/form1/blocks", "GET /forms/form1"}) {
+				t.Fatal("blocks update did not read back the form")
+			}
+		})
+	}
 	t.Run("create", func(t *testing.T) {
 		api := &formResourceTestAPI{alterCreate: true}
 		p := formResourceTestNew(t, api)

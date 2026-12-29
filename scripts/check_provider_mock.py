@@ -125,7 +125,7 @@ class MockAPI:
                     return 200, {"id": "form1", "name": self.form["name"], "blocks": self.form["blocks"]}
                 if method == "PATCH":
                     self.form["blocks"] = body["blocks"]
-                    return 200, self.form["blocks"][0]
+                    return 200, {}
             if len(parts) == 3 and parts[2] == "questions" and method == "GET":
                 return 200, {"questions": [{"id": "question1", "formId": "form1", "title": self.question}], "hasResponses": False}
             if len(parts) == 4 and parts[2:] == ["questions", "question1"] and method == "PATCH":

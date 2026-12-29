@@ -142,6 +142,9 @@ func (c *Client) Do(ctx context.Context, input Request, output any) error {
 	if input.ExpectedStatus != 0 && resp.StatusCode != input.ExpectedStatus {
 		return &Error{Kind: Malformed, Status: resp.StatusCode}
 	}
+	if input.Operation == UpdateBlocks && output == nil {
+		return nil
+	}
 	if output == nil && resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
