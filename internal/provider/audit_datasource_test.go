@@ -108,15 +108,24 @@ func TestAuditEmptyList(t *testing.T) {
 }
 
 func TestAuditUnknownInput(t *testing.T) {
-	for _, input := range []map[string]any{
-		{"page": tftypes.UnknownValue},
-		{"workspace_ids": []tftypes.Value{tftypes.NewValue(tftypes.String, tftypes.UnknownValue)}},
+	for _, tc := range []struct {
+		name        string
+		factory     func() datasource.DataSource
+		input       map[string]any
+		wantSummary string
+	}{
+		{"forms", provider.NewFormsDataSource, map[string]any{"page": tftypes.UnknownValue}, "Invalid input"},
+		{"forms", provider.NewFormsDataSource, map[string]any{"workspace_ids": []tftypes.Value{tftypes.NewValue(tftypes.String, tftypes.UnknownValue)}}, ""},
+		{"submissions", provider.NewSubmissionsDataSource, map[string]any{"form_id": "form", "after_id": tftypes.UnknownValue}, "Invalid input"},
 	} {
 		calls := 0
-		s := testharness.Server(formDataSourceTransport(func(*http.Request) (*http.Response, error) { calls++; return nil, fmt.Errorf("unexpected request") }), nil, []func() datasource.DataSource{provider.NewFormsDataSource})
-		read := datasourceTestRead(t, s, "tally_forms", input)
+		s := testharness.Server(formDataSourceTransport(func(*http.Request) (*http.Response, error) { calls++; return nil, fmt.Errorf("unexpected request") }), nil, []func() datasource.DataSource{tc.factory})
+		read := datasourceTestRead(t, s, "tally_"+tc.name, tc.input)
 		if calls != 0 || !datasourceTestHasError(read.Diagnostics) {
 			t.Fatalf("calls=%d diagnostics=%v", calls, read.Diagnostics)
+		}
+		if tc.wantSummary != "" && read.Diagnostics[0].Summary != tc.wantSummary {
+			t.Fatalf("wrong diagnostic: %v", read.Diagnostics)
 		}
 	}
 }

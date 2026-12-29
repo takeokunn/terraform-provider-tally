@@ -40,62 +40,74 @@ func TestAuditBlankStatus(t *testing.T) {
 }
 
 func TestAuditActionTargetsAtApply(t *testing.T) {
-	api := &formResourceTestAPI{}
-	p := formResourceTestNew(t, api)
-	invalid := `[` + formResourceTestTitle + `,{"uuid":"55555555-5555-4555-8555-555555555555","type":"CONDITIONAL_LOGIC","groupUuid":"55555555-5555-4555-8555-555555555555","groupType":"CONDITIONAL_LOGIC","payload":{"conditionals":[],"logicalOperator":"AND","actions":[{"uuid":"66666666-6666-4666-8666-666666666666","type":"SHOW_BLOCKS","payload":{"showBlocks":["33333333-3333-4333-8333-333333333333"]}}]}}]`
-	config := p.values("["+formResourceTestTitle+"]", "DRAFT", nil, nil)
-	value, err := config.Unmarshal(p.typ)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]tftypes.Value
-	if err := value.As(&fields); err != nil {
-		t.Fatal(err)
-	}
-	fields["blocks_json"] = tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
-	unknown, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, fields))
-	if err != nil {
-		t.Fatal(err)
-	}
-	proposal := p.values("["+formResourceTestTitle+"]", "DRAFT", tftypes.UnknownValue, tftypes.UnknownValue)
-	proposalValue, err := proposal.Unmarshal(p.typ)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var proposalFields map[string]tftypes.Value
-	if err := proposalValue.As(&proposalFields); err != nil {
-		t.Fatal(err)
-	}
-	proposalFields["blocks_json"] = tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
-	unknownProposal, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, proposalFields))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := p.server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, ProposedNewState: &unknownProposal, Config: &unknown})
-	if err != nil || formResourceTestHasErrors(plan.Diagnostics) {
-		t.Fatalf("plan: %v %v", plan.Diagnostics, err)
-	}
-	planned, err := plan.PlannedState.Unmarshal(p.typ)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var plannedFields map[string]tftypes.Value
-	if err := planned.As(&plannedFields); err != nil {
-		t.Fatal(err)
-	}
-	plannedFields["blocks_json"] = tftypes.NewValue(tftypes.String, invalid)
-	resolvedPlan, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, plannedFields))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields["blocks_json"] = tftypes.NewValue(tftypes.String, invalid)
-	resolvedConfig, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, fields))
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: &resolvedPlan, Config: &resolvedConfig, PlannedPrivate: plan.PlannedPrivate})
-	if err != nil || !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "showBlocks must refer") || len(api.calls) != 0 {
-		t.Fatalf("apply: %v %v calls=%v", result.Diagnostics, err, api.calls)
+	for _, update := range []bool{false, true} {
+		t.Run(map[bool]string{false: "create", true: "update"}[update], func(t *testing.T) {
+			api := &formResourceTestAPI{}
+			p := formResourceTestNew(t, api)
+			if update {
+				p.apply("["+formResourceTestTitle+"]", "DRAFT")
+			}
+			before := len(api.calls)
+			invalid := `[` + formResourceTestTitle + `,{"uuid":"55555555-5555-4555-8555-555555555555","type":"CONDITIONAL_LOGIC","groupUuid":"55555555-5555-4555-8555-555555555555","groupType":"CONDITIONAL_LOGIC","payload":{"conditionals":[],"logicalOperator":"AND","actions":[{"uuid":"66666666-6666-4666-8666-666666666666","type":"SHOW_BLOCKS","payload":{"showBlocks":["33333333-3333-4333-8333-333333333333"]}}]}}]`
+			config := p.values("["+formResourceTestTitle+"]", "DRAFT", nil, nil)
+			value, err := config.Unmarshal(p.typ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]tftypes.Value
+			if err := value.As(&fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["blocks_json"] = tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
+			unknown, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, fields))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id any = tftypes.UnknownValue
+			if update {
+				id = "form1"
+			}
+			proposal := p.values("["+formResourceTestTitle+"]", "DRAFT", id, tftypes.UnknownValue)
+			proposalValue, err := proposal.Unmarshal(p.typ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var proposalFields map[string]tftypes.Value
+			if err := proposalValue.As(&proposalFields); err != nil {
+				t.Fatal(err)
+			}
+			proposalFields["blocks_json"] = tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
+			unknownProposal, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, proposalFields))
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := p.server.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, ProposedNewState: &unknownProposal, Config: &unknown})
+			if err != nil || formResourceTestHasErrors(plan.Diagnostics) {
+				t.Fatalf("plan: %v %v", plan.Diagnostics, err)
+			}
+			planned, err := plan.PlannedState.Unmarshal(p.typ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plannedFields map[string]tftypes.Value
+			if err := planned.As(&plannedFields); err != nil {
+				t.Fatal(err)
+			}
+			plannedFields["blocks_json"] = tftypes.NewValue(tftypes.String, invalid)
+			resolvedPlan, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, plannedFields))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields["blocks_json"] = tftypes.NewValue(tftypes.String, invalid)
+			resolvedConfig, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, fields))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := p.server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{TypeName: "tally_form", PriorState: p.state, PlannedState: &resolvedPlan, Config: &resolvedConfig, PlannedPrivate: plan.PlannedPrivate})
+			if err != nil || !strings.Contains(formResourceTestDiagnosticText(result.Diagnostics), "showBlocks must refer") || len(api.calls) != before {
+				t.Fatalf("apply: %v %v calls=%v", result.Diagnostics, err, api.calls)
+			}
+		})
 	}
 }
 

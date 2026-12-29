@@ -380,6 +380,9 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		}
 	}
 	checked := plan
+	if hasPrior && config.Status.IsNull() && old.Status.ValueString() == "BLANK" && plan.Status.IsUnknown() && !config.Blocks.IsNull() && formResourceChanged(old.Blocks, plan.Blocks) {
+		checked.Status = old.Status
+	}
 	if hasPrior && config.Blocks.IsNull() && checked.Blocks.IsUnknown() {
 		checked.Blocks = old.Blocks
 	}

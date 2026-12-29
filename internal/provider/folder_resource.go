@@ -310,10 +310,6 @@ func (r *folderResource) Update(ctx context.Context, req resource.UpdateRequest,
 		resp.Diagnostics.AddError("Unable to update folder", workspaceResourceError(err))
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
 	f, _, err = folderResourceRead(ctx, r.client, dst, id)
 	if err != nil && src != dst {
 		if original, _, originalErr := folderResourceRead(ctx, r.client, src, id); originalErr == nil {

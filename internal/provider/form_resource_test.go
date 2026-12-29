@@ -65,6 +65,8 @@ type formResourceTestAPI struct {
 	readSettings          string
 	afterPatchSettings    string
 	badCreateStatus       bool
+	readPassword          string
+	passwordReads         int
 
 	hidePasswordAfterPatch bool
 	setPasswordOnPatch     bool
@@ -146,6 +148,15 @@ func (a *formResourceTestAPI) RoundTrip(req *http.Request) (*http.Response, erro
 				break
 			}
 			value = map[string]any{"id": "form1", "workspaceId": "work1", "status": a.status, "name": a.name, "blocks": a.blocks, "settings": a.settings}
+			if a.readPassword != "" {
+				settings := make(map[string]any, len(a.settings)+1)
+				for key, item := range a.settings {
+					settings[key] = item
+				}
+				settings["password"] = a.readPassword
+				value.(map[string]any)["settings"] = settings
+				a.passwordReads++
+			}
 			if (a.hidePassword || (a.hidePasswordAfterPatch && a.patchSeen)) && a.settings != nil {
 				settings := make(map[string]any, len(a.settings))
 				for key, item := range a.settings {

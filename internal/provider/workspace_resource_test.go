@@ -590,8 +590,11 @@ func TestWorkspaceFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		var wid string
-		if err = fields["workspace_id"].As(&wid); err != nil || wid != "x" {
-			t.Fatalf("moved workspace lost: %s %v", wid, err)
+		if err = fields["workspace_id"].As(&wid); err != nil || wid != "w" || m.location != "x" {
+			t.Fatalf("unverified move changed state: state=%s actual=%s error=%v", wid, m.location, err)
+		}
+		if err = fields["id"].As(&id); err != nil || id != "f" {
+			t.Fatalf("folder ID lost: %s %v", id, err)
 		}
 	})
 	t.Run("regression cases", workspaceFolderRegressionCases)

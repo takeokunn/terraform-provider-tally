@@ -15,7 +15,7 @@ resource "tally_webhook" "example" {
 }
 ```
 
-New webhooks must be enabled. The URL must use HTTPS and cannot contain credentials. The URL is stored in Terraform state; do not put secrets in it, and restrict access to state. Changing `form_id` or `external_subscriber` replaces the webhook. Deleting the last webhook also removes the form webhook integration. Change the corresponding version when changing or clearing write-only secrets or headers. The provider checks whether a signing secret is present and which header names are present; it cannot verify their values.
+New webhooks must be enabled. The URL must use HTTPS and cannot contain credentials. The URL is stored in Terraform state; do not put secrets in it, and restrict access to state. Changing `form_id` or `external_subscriber` replaces the webhook. Deleting the last webhook also removes the form webhook integration. Change the corresponding version when changing or clearing write-only secrets or headers. After creation and updates, the provider checks whether a signing secret is present and which header names are present; it cannot verify their values.
 
 If a webhook is deleted outside Terraform, refresh and destroy report an error. Remove the stale resource from state with `terraform state rm` after verifying that the webhook is absent.
 
