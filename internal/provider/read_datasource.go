@@ -37,7 +37,7 @@ func datasourceNew(name string, op tally.Operation, ids, queries map[string]stri
 }
 
 func NewMeDataSource() datasource.DataSource {
-	return datasourceNew("me", tally.GetMe, nil, map[string]string{"timezone": "timezone"}, false, "")
+	return datasourceNew("me", tally.GetMe, nil, nil, false, "")
 }
 func NewOrganizationUsersDataSource() datasource.DataSource {
 	return datasourceNew("organization_users", tally.ListOrganizationUsers, map[string]string{"organization_id": "organizationId"}, nil, false, "")
@@ -294,6 +294,21 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 				resp.Diagnostics.AddError("Invalid response", "The requested page has inconsistent totals.")
 				return
 			}
+			seen := make(map[string]bool, len(items))
+			for _, item := range items {
+				var identity struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(item, &identity) != nil || identity.ID == "" || seen[identity.ID] {
+					resp.Diagnostics.AddError("Invalid response", "Item IDs must be present and unique.")
+					return
+				}
+				seen[identity.ID] = true
+			}
+			if *page.HasMore && (len(items) == 0 || len(items) >= *total) {
+				resp.Diagnostics.AddError("Invalid response", "The requested page has inconsistent totals.")
+				return
+			}
 			filtered := request.Query.Get("afterId") != "" || request.Query.Get("startDate") != "" || request.Query.Get("endDate") != ""
 			if !filtered && !datasourcePageMatchesTotal(*page.Page, *page.Limit, len(items), *total, *page.HasMore) {
 				resp.Diagnostics.AddError("Invalid response", "The requested page has inconsistent totals.")
@@ -379,7 +394,8 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 		}
 		for _, item := range items {
 			var parent string
-			if raw, present := item[key]; present && (json.Unmarshal(raw, &parent) != nil || (parent != "" && !slices.Contains(parents, parent))) {
+			raw, present := item[key]
+			if (d.spec.op == tally.ListForms && !present) || (present && (json.Unmarshal(raw, &parent) != nil || (d.spec.op == tally.ListForms && parent == "") || (parent != "" && !slices.Contains(parents, parent)))) {
 				resp.Diagnostics.AddError("Invalid response", "Item parent ID does not match.")
 				return
 			}
@@ -419,7 +435,11 @@ func (d *datasourceReader) Read(ctx context.Context, req datasource.ReadRequest,
 		}
 	}
 	var decoded any
-	if json.Unmarshal(result, &decoded) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(result))
+	if d.spec.name == "form_blocks" {
+		decoder.UseNumber()
+	}
+	if !json.Valid(result) || decoder.Decode(&decoded) != nil {
 		resp.Diagnostics.AddError("Invalid response", "Unable to decode response.")
 		return
 	}

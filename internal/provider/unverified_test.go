@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/takeokunn/terraform-provider-tally/internal/provider"
 	"github.com/takeokunn/terraform-provider-tally/internal/testharness"
 )
@@ -36,6 +37,22 @@ func TestUnverifiedCreationRefusesOperations(t *testing.T) {
 				values[name] = value
 			}
 			marked, none := specValue(t, typ, values), specValue(t, typ, nil)
+			if tc.kind == "tally_workspace" {
+				proposedValues := map[string]any{"creation_unverified": tftypes.UnknownValue}
+				configValues := map[string]any{}
+				for name, value := range tc.values {
+					proposedValues[name] = value
+					configValues[name] = value
+				}
+				plan, err := srv.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{TypeName: tc.kind, PriorState: marked, ProposedNewState: specValue(t, typ, proposedValues), Config: specValue(t, typ, configValues)})
+				if err != nil || datasourceTestHasError(plan.Diagnostics) {
+					t.Fatalf("plan: %v %v", plan.Diagnostics, err)
+				}
+				var plannedMark bool
+				if err := specAttribute(t, typ, plan.PlannedState, "creation_unverified").As(&plannedMark); err != nil || !plannedMark {
+					t.Fatalf("unverified mark not retained: %v %v", plannedMark, err)
+				}
+			}
 			check := func(operation, title string, diagnostics []*tfprotov6.Diagnostic, err error) {
 				t.Helper()
 				text := formResourceTestDiagnosticText(diagnostics)

@@ -15,7 +15,6 @@ data "tally_me" "example" {
 
 | Name | Type | Mode |
 | --- | --- | --- |
-| `timezone` | string | optional |
 | `user` | object | computed |
 | `user.id` | string | computed |
 | `user.first_name` | string | computed |

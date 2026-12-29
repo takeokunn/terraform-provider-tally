@@ -1,6 +1,7 @@
 package tally
 
 import (
+	"bytes"
 	"encoding/json"
 	"sync"
 
@@ -38,7 +39,9 @@ func FilterBlock(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, &Error{Kind: Malformed}
 	}
 	var value any
-	if json.Unmarshal(raw, &value) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if !json.Valid(raw) || decoder.Decode(&value) != nil {
 		return nil, &Error{Kind: Malformed}
 	}
 	filtered, err := datasourceFilterSchema(datasourceBlockSchema.schema, value, 0)

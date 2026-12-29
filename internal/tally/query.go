@@ -12,8 +12,6 @@ func validQuery(op Operation, q url.Values) bool {
 	switch op {
 	case ListForms:
 		allowed = map[string]bool{"page": true, "limit": true, "workspaceIds": true}
-	case GetMe:
-		allowed = map[string]bool{"timezone": true}
 	case ListWorkspaces, ListWebhookEvents:
 		allowed = map[string]bool{"page": true}
 	case ListWebhooks:

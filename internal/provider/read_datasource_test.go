@@ -26,7 +26,7 @@ func TestDataSources(t *testing.T) {
 		inputs                  map[string]any
 		path, query, body, want string
 	}{
-		{"me", provider.NewMeDataSource, nil, "/users/me", "", `{"id":"a","firstName":"First","lastName":"Last","fullName":"First Last","email":"user@example.invalid","organizationId":"org","avatarUrl":"marker-avatar"}`, `{"timezone":null,"user":{"id":"a","first_name":"First","last_name":"Last","full_name":"First Last","email":"user@example.invalid","organization_id":"org"}}`},
+		{"me", provider.NewMeDataSource, nil, "/users/me", "", `{"id":"a","firstName":"First","lastName":"Last","fullName":"First Last","email":"user@example.invalid","organizationId":"org","avatarUrl":"marker-avatar"}`, `{"user":{"id":"a","first_name":"First","last_name":"Last","full_name":"First Last","email":"user@example.invalid","organization_id":"org"}}`},
 		{"organization_users", provider.NewOrganizationUsersDataSource, map[string]any{"organization_id": "org"}, "/organizations/org/users", "", `[{"id":"b","firstName":"First","lastName":"Last","fullName":"First Last","email":"user@example.invalid","organizationId":"org"},{"id":"a"}]`, `{"organization_id":"org","users":[{"id":"a","first_name":null,"last_name":null,"full_name":null,"email":null,"organization_id":null},{"id":"b","first_name":"First","last_name":"Last","full_name":"First Last","email":"user@example.invalid","organization_id":"org"}]}`},
 		{"invites", provider.NewInvitesDataSource, map[string]any{"organization_id": "org"}, "/organizations/org/invites", "", `[{"id":"a","organizationId":"org","email":"invite@example.invalid","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","workspaceIds":["marker-secret"]}]`, `{"organization_id":"org","invites":[{"id":"a","organization_id":"org","email":"invite@example.invalid","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z"}]}`},
 		{"workspaces", provider.NewWorkspacesDataSource, map[string]any{"page": int64(2)}, "/workspaces", "page=2", `{"items":[{"id":"a","name":"Workspace","createdByUserId":"creator","createdAt":"2026-01-04T00:00:00Z","updatedAt":"2026-01-05T00:00:00Z","index":7,"members":[{"id":"u","firstName":"First","lastName":"Last","fullName":"First Last","email":"user@example.invalid","organizationId":"org"}],"invites":[{"id":"i","email":"invite@example.invalid","workspaceIds":["ws"],"organizationId":"marker-secret","createdAt":"marker-secret"}],"folders":[{"id":"d","name":"Folder","workspaceId":"ws","parentId":"parent","createdByUserId":"creator","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z"}]}],"page":2,"limit":3,"hasMore":true,"total":5}`, `{"page":2,"result_page":2,"page_size":3,"total_count":5,"has_more":true,"workspaces":[{"id":"a","name":"Workspace","created_by_user_id":"creator","created_at":"2026-01-04T00:00:00Z","updated_at":"2026-01-05T00:00:00Z","index":7,"members":[{"id":"u","first_name":"First","last_name":"Last","full_name":"First Last","email":"user@example.invalid","organization_id":"org"}],"invites":[{"id":"i","email":"invite@example.invalid","workspace_ids":["ws"]}],"folders":[{"id":"d","name":"Folder","workspace_id":"ws","parent_id":"parent","created_by_user_id":"creator","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-03T00:00:00Z"}]}]}`},
@@ -136,6 +136,23 @@ func TestDataSources(t *testing.T) {
 		read := datasourceTestRead(t, server, "tally_forms", nil)
 		if calls != 2 || !datasourceTestHasError(read.Diagnostics) {
 			t.Fatalf("calls=%d diagnostics=%v", calls, read.Diagnostics)
+		}
+		if read.State != nil {
+			schemas, err := server.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := read.State.Unmarshal(schemas.DataSourceSchemas["tally_forms"].ValueType())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]tftypes.Value
+			if err := state.As(&fields); err != nil {
+				t.Fatal(err)
+			}
+			if !fields["forms"].IsNull() {
+				t.Fatal("partial result was returned after a later page failed")
+			}
 		}
 	})
 	t.Run("all pages", func(t *testing.T) {
